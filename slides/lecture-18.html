@@ -1,0 +1,1375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <link rel="icon" href="../assets/img/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="../assets/img/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="../assets/img/favicon-180.png">
+  <meta name="theme-color" content="#0b3d62">
+<title>Lecture 18 — Attention and transformers</title>
+
+<link rel="stylesheet" href="../lib/reveal.js/dist/reset.css">
+<link rel="stylesheet" href="../lib/reveal.js/dist/reveal.css">
+<link rel="stylesheet" href="../lib/reveal.js/dist/theme/white.css" id="theme">
+<link rel="stylesheet" href="../lib/reveal.js/plugin/highlight/monokai.css">
+<link rel="stylesheet" href="../lib/reveal-menu/menu.css">
+<link rel="stylesheet" href="../lib/reveal-chalkboard/style.css">
+<link rel="stylesheet" href="../assets/css/custom.css">
+  <link rel="stylesheet" href="../assets/css/print.css" media="print">
+</head>
+<body>
+
+<div class="reveal eqn-centre">
+<div class="slides">
+
+<!-- 1 -->
+<section class="title-slide" data-menu-title="Title">
+  <h1>Attention and transformers</h1>
+  <p class="subtitle">IMDb</p>
+  <p><span class="badge badge-lec">Lecture 18</span>
+     <span class="badge badge-ch">G&eacute;ron Ch. 14&ndash;15</span></p>
+  <p class="meta">
+    Applications of Machine Learning<br>
+    BSc Mathematics of Artificial Intelligence &middot; Third year
+  </p>
+</section>
+
+<section data-menu-title="Where we are">
+  <h2>Where we are</h2>
+  <p class="small">Lecture&nbsp;17 classified IMDb reviews: words and subword
+  tokens, an embedding table, and a bidirectional GRU trained on logits with
+  cross-entropy. From scratch it lost to a bag-of-words anchor; with
+  Google&rsquo;s word2vec and a reader of up to 400 words it only just passed
+  it. However well it is trained, a recurrent model carries three limits:</p>
+  <ul class="tight small">
+    <li>The computation is <strong>sequential</strong> along the sequence</li>
+    <li>Everything remembered must fit through <strong>one fixed-width state</strong></li>
+    <li>Position 400 is four hundred steps from position 2, however good the gates</li>
+  </ul>
+  <div class="panel panel-fix">
+    <span class="panel-title">One change removes all three</span>
+    Let every position compute a weighted sum over <em>every</em> position
+    directly, with the weights learned from the content. No recurrence, no
+    single state, and every pair of positions one step apart.
+  </div>
+</section>
+
+<section data-menu-title="Today">
+  <h2>Today</h2>
+  <ol class="tight">
+    <li><strong>Self-attention</strong> &mdash; six steps on three words, with
+        numbers small enough to check by hand, then the same table in a trained
+        model</li>
+    <li><strong>BERT</strong> &mdash; a vector for each word <em>in its
+        sentence</em>, learned from text without labels, and why attention made
+        it work</li>
+    <li><strong>The task</strong> &mdash; fine-tune a small BERT on the reviews,
+        against a bag of words and Lecture&nbsp;17&rsquo;s GRU</li>
+    <li><strong>Beyond classification</strong> &mdash; search and grouping from
+        sentence embeddings</li>
+    <li><strong>Two leaks</strong> &mdash; a vectoriser fitted before the split,
+        and the same document on both sides of it</li>
+    <li><strong>Design exercise</strong> &mdash; a social platform&rsquo;s comment-moderation system, in nine steps, with the pitfalls and how to address them</li>
+  </ol>
+  <p class="colab-line">
+    <a class="colab-btn" target="_blank"
+       href="https://colab.research.google.com/github/fabsilvestri/AIML-Course/blob/main/notebooks/lecture-18.ipynb">Open Lecture 18 in Colab</a>
+  </p>
+</section>
+
+<section class="figslide" data-menu-title="◆ One word needs another">
+  <h2>One word needs another</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-selfattn-it.svg"
+         alt="The sentence: The animal didn't cross the street because it was too tired. Top, a recurrent network passes one state from word to word, so animal reaches it after six steps. Bottom, self-attention: the word it is joined directly to every other word, with the thickest line to animal.">
+  </figure>
+  <p class="takeaway"><strong>Self-attention</strong>: every word looks at every
+  other in one step, and how much each one counts is learned.</p>
+</section>
+
+<section class="figslide" data-menu-title="◆ Step 1 · Vectors">
+  <h2>Step 1 &mdash; Words become vectors</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-selfattn-x.svg"
+         alt="The three words was, not, good each become a row of four numbers, and the rows stacked form the matrix X. was is 2 0 0 1, not is 0 2 0 1, good is 0 0 2 1. The columns are called verb, negation, opinion and always 1.">
+  </figure>
+  <p class="takeaway">On its own, the vector of <em>good</em> says
+  &ldquo;positive&rdquo;. We follow it for five more steps, until it knows that
+  it stands after <em>not</em>.</p>
+</section>
+
+<section data-menu-title="Step 2 · Query, key, value">
+  <h2>Step 2 &mdash; A query, a key and a value</h2>
+  <p class="small">Every word plays three roles. Each role has its own vector,
+  made from the same $\mathbf{x}$ with its own learned matrix.</p>
+  <table class="smaller">
+    <tr><th>Role</th><th>Made by</th><th>What it says</th><th>In &ldquo;was not good&rdquo;</th></tr>
+    <tr><td><strong>Query</strong></td><td>$\mathbf{q} = \mathbf{x}\,\mathbf{W}_Q$</td>
+        <td>what this word is looking for</td><td><em>good</em>: is there a negation here?</td></tr>
+    <tr><td><strong>Key</strong></td><td>$\mathbf{k} = \mathbf{x}\,\mathbf{W}_K$</td>
+        <td>what this word offers to the others</td><td><em>not</em>: I am a negation</td></tr>
+    <tr><td><strong>Value</strong></td><td>$\mathbf{v} = \mathbf{x}\,\mathbf{W}_V$</td>
+        <td>what it hands over, if it is listened to</td><td><em>not</em>: turn the opinion around</td></tr>
+  </table>
+  <div class="panel">
+    <span class="panel-title">Why not compare the word vectors directly?</span>
+    $\mathbf{x}_i \cdot \mathbf{x}_j$ is large when two words are alike, and it
+    is the same in both directions. But <em>good</em> needs <em>not</em>, which
+    is nothing like it. With a query and a key, a word can look for something
+    different from itself, and look at a word that does not look back.
+  </div>
+</section>
+
+<section class="figslide" data-menu-title="◆ Step 2 · In numbers">
+  <h2>Step 2 &mdash; In numbers</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-selfattn-qkv.svg"
+         alt="The 3 by 4 matrix X is multiplied by three 4 by 4 matrices, W Q, W K and W V, and gives the 3 by 4 matrices Q, K and V. The row of good times the last column of W Q is worked out: 0 times 0 plus 0 times 0 plus 2 times 1 plus 1 times 0 is 2.">
+  </figure>
+  <p class="takeaway">The same three matrices serve every word, and they are the
+  only thing self-attention has to learn.</p>
+</section>
+
+<section class="figslide" data-menu-title="◆ Step 3 · Scores">
+  <h2>Step 3 &mdash; Score every query against every key</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-selfattn-scores.svg"
+         alt="Q times K transposed gives a 3 by 3 table of scores, one row per word asking and one column per word asked. The row of good is 0, 4, 2. Its score with not is worked out: 0 times 1 plus 1 times 0 plus 0 times 0 plus 2 times 2 is 4.">
+  </figure>
+  <p class="takeaway">The query of <em>good</em> finds its best answer in
+  <em>not</em>: 4, against 2 for itself and 0 for <em>was</em>.</p>
+</section>
+
+<section data-menu-title="Step 4 · Divide by √d">
+  <h2>Step 4 &mdash; Divide by $\sqrt{d_k}$</h2>
+  <p class="small">A score is a sum of $d_k$ products, where $d_k$ is the width
+  of a key. If the products are independent, each with variance 1, the sum has
+  variance $d_k$: the longer the vectors, the larger the scores. One random query against ten random
+  keys:</p>
+  <table>
+    <tr><th class="num">$d_k$</th><th class="num">St. deviation of the scores</th>
+        <th class="num">Largest of the 10 weights</th><th class="num">The same, after $\div\sqrt{d_k}$</th></tr>
+    <tr><td class="num">4</td><td class="num">2.0</td><td class="num">0.49</td><td class="num">0.30</td></tr>
+    <tr><td class="num">64</td><td class="num">8.0</td><td class="num fail">0.87</td><td class="num">0.32</td></tr>
+    <tr><td class="num">512</td><td class="num">22.6</td><td class="num fail">0.95</td><td class="num">0.32</td></tr>
+  </table>
+  <div class="panel panel-when">
+    <span class="panel-title">What goes wrong without it</span>
+    One word takes almost all the weight, by chance. The softmax is saturated,
+    its gradient is close to zero, and the matrices stop learning. Dividing by
+    $\sqrt{d_k}$ brings the variance back to 1 at every width.
+  </div>
+  <p class="small">In our example $d_k = 4$, so every score is divided by 2.</p>
+</section>
+
+<section class="figslide" data-menu-title="◆ Step 5 · Softmax">
+  <h2>Step 5 &mdash; A softmax turns scores into weights</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-selfattn-weights.svg"
+         alt="Three 3 by 3 tables: the scores, the scores divided by 2, and the weights after a softmax along each row. The row of good goes from 0, 4, 2 to 0, 2, 1 to 0.09, 0.67, 0.24. Every row of weights sums to one.">
+  </figure>
+  <p class="takeaway"><em>good</em> gives 67% of its attention to <em>not</em>,
+  24% to itself and 9% to <em>was</em>.</p>
+</section>
+
+<section class="figslide" data-menu-title="◆ Step 6 · The new vector">
+  <h2>Step 6 &mdash; The new vector is a weighted sum of the values</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-selfattn-mix.svg"
+         alt="The three values are multiplied by the weights 0.09, 0.67 and 0.24 and added. The new vector of good is 0.18, 1.33, minus 0.84, 1.00. In the opinion column it was 2 before.">
+  </figure>
+  <p class="takeaway">In an embedding table <em>good</em> is always the same
+  vector. Now it depends on the words around it.</p>
+</section>
+
+<section class="figslide" data-menu-title="◆ All six steps">
+  <h2>All six steps in one picture</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-selfattn-pipeline.svg"
+         alt="X is multiplied by three matrices and gives the queries, the keys and the values. Queries times keys give a T by T table of scores; divided by the square root of d k and passed through a softmax they become weights; weights times values give Z, one new vector for each word.">
+  </figure>
+  <p class="takeaway">$\mathbf{Z} = \mathrm{softmax}\!\left(\mathbf{Q}\mathbf{K}^{\mathsf T}/\sqrt{d_k}\right)\mathbf{V}$
+  &ensp; The same steps, animated:
+  <a href="https://www.youtube.com/watch?v=vkhPtpUiLd8" target="_blank">Self-Attention Explained</a>,
+  by Visual AI.</p>
+  <a class="anim-link" href="../animations/lecture-18.html#attn" target="_blank">Animation</a>
+</section>
+
+<section data-menu-title="In five lines of code">
+  <h2>Self-attention in five lines of code</h2>
+  <pre><code class="language-python" data-trim>
+def self_attention(X, W_Q, W_K, W_V):
+    Q, K, V = X @ W_Q, X @ W_K, X @ W_V         # step 2
+    scores  = Q @ K.T                           # step 3
+    scaled  = scores / math.sqrt(K.shape[1])    # step 4
+    weights = torch.softmax(scaled, dim=1)      # step 5, along each row
+    return weights @ V, weights                 # step 6
+  </code></pre>
+  <p class="small">On our three words it gives the numbers below, the same as
+  PyTorch&rsquo;s own <code>scaled_dot_product_attention</code>:</p>
+  <table class="smaller">
+    <tr><th>New vector of</th><th class="num">verb</th><th class="num">negation</th><th class="num">opinion</th><th class="num">always 1</th></tr>
+    <tr><td><em>was</em></td><td class="num">1.33</td><td class="num">0.18</td><td class="num">0.31</td><td class="num">1.00</td></tr>
+    <tr><td><em>not</em></td><td class="num">0.42</td><td class="num">0.42</td><td class="num">0.73</td><td class="num">1.00</td></tr>
+    <tr class="hit"><td><em>good</em></td><td class="num">0.18</td><td class="num">1.33</td><td class="num">&minus;0.84</td><td class="num">1.00</td></tr>
+  </table>
+  <p class="small fail">With <code>dim=0</code> the softmax runs down the
+  columns. Nothing raises an error, because the table is square, but the weights
+  of a word no longer sum to one.</p>
+</section>
+
+<section class="figslide" data-menu-title="◆ A trained model">
+  <h2>In a trained model: what does <em>it</em> look at?</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-selfattn-heat.svg" style="max-height: 470px"
+         alt="Left, a 16 by 16 heat map of the attention weights of one head of DistilBERT on the sentence The animal didn't cross the street because it was too tired. Right, the row of the word it as bars: animal 61 percent, the separator token 18, tired 11, street 2.">
+  </figure>
+  <p class="takeaway">This was learned, not programmed. But the head was picked
+  out of 72 because it shows it, and with <em>wide</em> instead of
+  <em>tired</em> it still prefers <em>animal</em> to <em>street</em>, 26%
+  against 9%. A weight is a clue, not an explanation.</p>
+</section>
+
+<section data-menu-title="From attention to a transformer">
+  <h2>From self-attention to a transformer</h2>
+  <p>A <strong>transformer</strong> is self-attention plus three additions:</p>
+  <ul class="tight">
+    <li><strong>Several heads.</strong> Self-attention runs several times side by
+        side, each time with its own three matrices, so that each head can look
+        for something different</li>
+    <li><strong>Positions.</strong> Attention cannot see the order of the words:
+        shuffle them, and the new vectors are the same ones, shuffled. So a
+        vector for the position is added to each embedding</li>
+    <li><strong>Blocks.</strong> Attention mixes the words, then a small network
+        works on each word alone. That is one block, and blocks are stacked</li>
+  </ul>
+  <p class="small muted">Such a stack, trained on billions of words without a
+  single label, is BERT.</p>
+  <a class="anim-link" href="../animations/lecture-18.html#pos" target="_blank">Animation</a>
+</section>
+
+<section class="figslide" data-menu-title="◆ BERT · One word, two meanings">
+  <h2>Why one vector per word is not enough</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-bert-bank.svg" style="max-height: 450px"
+         alt="Two sentences: She deposited the cash at the bank, and They sat on the bank of the river. In word2vec both uses of bank point to the same vector. What we want is two different vectors, one near cash, loan and rates, the other near shore, stream and boat.">
+  </figure>
+  <p class="takeaway">A <strong>contextual embedding</strong> is a vector computed
+  from the word <em>and its sentence</em>, not looked up in a table.</p>
+</section>
+
+<section class="figslide" data-menu-title="◆ BERT · Six sentences">
+  <h2>The same word in six sentences, measured</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-bert-context.svg" style="max-height: 480px"
+         alt="A 6 by 6 table of cosines between the vectors of the word bank in three sentences about money and three about a river. Within the same meaning the average is 0.86, across meanings 0.63. In the embedding table every cosine is 1.">
+  </figure>
+  <p class="takeaway">This is what self-attention is for: <em>cash</em>,
+  <em>loan</em> and <em>river</em> have changed the vector of <em>bank</em>.</p>
+</section>
+
+<section data-menu-title="BERT · What it is">
+  <h2>What BERT is</h2>
+  <div class="cols">
+    <div>
+      <figure class="fig">
+        <img src="../assets/figures/d-bert-stack.svg" style="max-height: 500px"
+             alt="The words of a sentence enter at the bottom, become embeddings with their position, and go through a stack of 12 blocks. At the top there is one vector per word, and one for the special piece CLS, which stands for the whole text.">
+      </figure>
+    </div>
+    <div>
+      <p class="small"><strong>B</strong>idirectional <strong>E</strong>ncoder
+      <strong>R</strong>epresentations from <strong>T</strong>ransformers, Google,
+      2018</p>
+      <ul class="tight small">
+        <li><strong>Encoder</strong>: it reads a text and returns one vector per
+            word. It does not write text</li>
+        <li><strong>Bidirectional</strong>: every word looks left <em>and</em>
+            right, in every block</li>
+        <li><strong>Transformer</strong>: a stack of the blocks we have just
+            seen</li>
+      </ul>
+      <table class="smaller">
+        <tr><th></th><th class="num">Base</th><th class="num">Large</th></tr>
+        <tr><td>Blocks</td><td class="num">12</td><td class="num">24</td></tr>
+        <tr><td>Heads per block</td><td class="num">12</td><td class="num">16</td></tr>
+        <tr><td>Numbers per word</td><td class="num">768</td><td class="num">1,024</td></tr>
+        <tr><td>Parameters</td><td class="num">110 million</td><td class="num">340 million</td></tr>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="figslide" data-menu-title="◆ BERT · What goes in">
+  <h2>What goes in: pieces, sentences, positions</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-bert-input.svg" style="max-height: 440px"
+         alt="The text The film was unwatchable. I walked out. is cut into twelve pieces: CLS, the, film, was, un, watch, able, SEP, i, walked, out, SEP. Each piece gets the sum of three vectors: one for the piece, one for sentence A or B, one for the position from 0 to 11.">
+  </figure>
+  <p class="takeaway"><code>[CLS]</code> stands for the whole text and
+  <code>[SEP]</code> ends a sentence. A rare word is cut into pieces, so no word
+  is unknown.</p>
+</section>
+
+<section data-menu-title="BERT · Labels without annotators">
+  <h2>Where the labels come from: the text itself</h2>
+  <table class="small">
+    <tr><th></th><th>Who writes the label</th><th>Input</th><th>Label</th></tr>
+    <tr><td><strong>Supervised</strong></td><td>a person, one review at a time</td>
+        <td>&ldquo;An awful film&rdquo;</td><td>negative</td></tr>
+    <tr><td class="fix"><strong>Self-supervised</strong></td><td>nobody: hide a part of the text, then ask for it</td>
+        <td>&ldquo;An awful [MASK]&rdquo;</td><td>film</td></tr>
+  </table>
+  <p>So every sentence ever written is a training example. BERT read 3,300
+  million words: 2,500 of the English Wikipedia and 800 of books.</p>
+  <div class="panel panel-fix">
+    <span class="panel-title">Two tasks made out of plain text</span>
+    <strong>1.</strong> Guess the words that were hidden. &ensp;
+    <strong>2.</strong> Say whether one sentence follows another. <br>
+    We have no use for the answers. What we keep is the network that had to
+    learn the language in order to give them.
+  </div>
+</section>
+
+<section class="figslide" data-menu-title="◆ BERT · Task 1">
+  <h2>Task 1 &mdash; Guess the hidden word</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-bert-mlm.svg" style="max-height: 470px"
+         alt="The sentence the man went to the store to buy a carton of milk, with store replaced by MASK. BERT answers with a probability for every word it knows: supermarket 11.3 percent, store 9.8, market 6.9. The loss is minus the logarithm of the probability of store, the word that was hidden.">
+  </figure>
+  <p class="takeaway">It is Lecture&nbsp;17&rsquo;s cross-entropy again, with a
+  class for every word. To do well, BERT must learn grammar <em>and</em> meaning.</p>
+</section>
+
+<section data-menu-title="BERT · Which words are hidden">
+  <h2>Which words are hidden, and how</h2>
+  <p class="small">15% of the pieces are chosen at random. What BERT reads in
+  their place changes; what it must answer is always the original piece, here
+  <em>superb</em>:</p>
+  <table class="small">
+    <tr><th class="num">Share</th><th>What BERT reads</th><th>Why</th></tr>
+    <tr><td class="num">80%</td><td>the&nbsp;plot&nbsp;was&nbsp;<strong>[MASK]</strong></td>
+        <td>this is the question</td></tr>
+    <tr><td class="num">10%</td><td>the&nbsp;plot&nbsp;was&nbsp;<strong>banana</strong></td>
+        <td>a visible word may be wrong: check it against the others</td></tr>
+    <tr><td class="num">10%</td><td>the&nbsp;plot&nbsp;was&nbsp;<strong>superb</strong></td>
+        <td>a visible word needs a good vector too: later there is no&nbsp;[MASK]</td></tr>
+  </table>
+  <div class="panel">
+    <span class="panel-title">Measured on 500 of our reviews</span>
+    DistilBERT, the small BERT we use later, finds the exact word behind a
+    [MASK] 41.7% of the time, out of 30,522 possible pieces.
+  </div>
+  <p class="small muted">Why not hide more? The clues would disappear together
+  with the answers.</p>
+</section>
+
+<section data-menu-title="BERT · Fill in the blank">
+  <h2>What it has learned: fill in the blank</h2>
+  <table class="small">
+    <tr><th>Sentence</th><th>The three most likely words</th></tr>
+    <tr><td>The man went to the [MASK].</td><td>door 13.3%, bathroom 7.1%, window 5.8%</td></tr>
+    <tr><td>The man went to the [MASK] <strong>to buy a carton of milk</strong>.</td><td>supermarket 11.3%, store 9.8%, market 6.9%</td></tr>
+    <tr><td>The man went to the [MASK] <strong>to see a doctor</strong>.</td><td>hospital 39.7%, clinic 12.5%, pharmacy 5.5%</td></tr>
+    <tr><td>The acting was <strong>awful</strong> and the plot was [MASK].</td><td>terrible 3.3%, awful 2.6%, ruined 2.1%</td></tr>
+    <tr><td>The acting was <strong>superb</strong> and the plot was [MASK].</td><td>excellent 5.6%, superb 4.8%, fantastic 2.8%</td></tr>
+    <tr><td>The capital of Italy is [MASK].</td><td class="fail">turin 18.1%, florence 10.9%, naples 9.8%</td></tr>
+  </table>
+  <ul class="tight small">
+    <li><strong>It uses the right-hand side.</strong> The first three sentences
+        are equal up to the blank: a model that reads left to right would
+        give the three the same answer</li>
+    <li><strong>It tells praise from criticism</strong>, and nobody ever showed
+        it a sentiment label</li>
+    <li><strong>A likely word is not a fact.</strong> It learned how people
+        write, not what is true</li>
+  </ul>
+</section>
+
+<section data-menu-title="BERT · Task 2">
+  <h2>Task 2 &mdash; Does the second sentence follow the first?</h2>
+  <table class="small">
+    <tr><th>Sentence A</th><th>Sentence B</th><th>Label</th></tr>
+    <tr><td>The film was unwatchable.</td><td>I walked out after the first scene.</td><td class="fix">IsNext</td></tr>
+    <tr><td>The film was unwatchable.</td><td>Penguins cannot fly.</td><td class="fail">NotNext</td></tr>
+  </table>
+  <p class="small">Half of the pairs are two consecutive sentences of a document.
+  In the other half, B comes from anywhere. The answer is read from the vector of
+  <code>[CLS]</code>, so that vector has to describe the two sentences together.
+  Many real tasks are about pairs: a question and a paragraph, a claim and its
+  evidence.</p>
+  <div class="panel">
+    <span class="panel-title">Is it needed?</span>
+    BERT&rsquo;s authors found that it helps. RoBERTa (2019) removed it and did as
+    well or slightly better. The hidden words do most of the work, and DistilBERT
+    was trained without this second task.
+  </div>
+</section>
+
+<section class="figslide" data-menu-title="◆ BERT · Without attention">
+  <h2>Could we train it without attention? Yes</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-bert-birnn.svg" style="max-height: 440px"
+         alt="A recurrent network reads the sentence forwards up to the hidden word, another reads it backwards from the end down to the hidden word. The two states, one for everything on the left and one for everything on the right, are joined only at the end to guess the hidden word.">
+  </figure>
+  <p class="takeaway">The tasks only ask for one vector per word, and two
+  recurrent networks can give it. <strong>ELMo</strong> (2018) did this with two
+  LSTMs, each guessing the next word in its own direction.</p>
+</section>
+
+<section data-menu-title="BERT · Why attention is better">
+  <h2>Why attention does it better</h2>
+  <table class="small">
+    <tr><th></th><th>Two recurrent networks</th><th>Self-attention</th></tr>
+    <tr><td><strong>Left and right</strong></td>
+        <td>two summaries, joined only at the end</td>
+        <td class="fix">seen together, in every block</td></tr>
+    <tr><td><strong>A clue far away</strong></td>
+        <td>passes through every state in between, and each can lose it</td>
+        <td class="fix">one step away, like any other word</td></tr>
+    <tr><td><strong>Memory</strong></td>
+        <td>the whole text in one state of fixed size</td>
+        <td class="fix">every word keeps its own vector</td></tr>
+    <tr><td><strong>Computation</strong></td>
+        <td>each word waits for the one before</td>
+        <td class="fix">all the words at once</td></tr>
+  </table>
+  <p class="small">The last row made BERT possible. Computing all the words at
+  once is what a GPU does well, so the same budget pays for a larger model and
+  much more text.</p>
+  <div class="panel panel-when">
+    <span class="panel-title">What attention pays</span>
+    A score for every pair of words: the cost grows faster than the text, and
+    BERT reads at most 512 pieces at a time.
+  </div>
+</section>
+
+<section class="figslide" data-menu-title="◆ BERT · Attention taken out">
+  <h2>The same training with the attention taken out</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-bert-mixers.svg" style="max-height: 400px"
+         alt="Three networks with the same training. With self-attention, BERT, 68 percent of the hidden words are guessed right and the average GLUE score is 83.3. With a fixed mixing of the words, FNet, 58 percent and 76.7. With no mixing, each word alone, 13 percent and 49.3.">
+  </figure>
+  <p class="takeaway">FNet mixes the words the same way in every sentence.
+  Attention decides, word by word, where to look, and it is worth 6.6 points.</p>
+  <p class="small muted">Lee-Thorp et al., 2022, validation sets. Attention is not
+  the only way: in the same year BiGS, a network without it, matched BERT on
+  GLUE.</p>
+</section>
+
+<section data-menu-title="BERT · GLUE">
+  <h2>The benchmark: GLUE</h2>
+  <p class="small">Eight language tasks with a public leaderboard. BERT is the
+  same body in every row; only a small head on top is new.</p>
+  <table class="small">
+    <tr><th>Task</th><th class="num">Training examples</th><th class="num">Before GPT</th><th class="num">GPT</th><th class="num">BERT-Base</th><th class="num">BERT-Large</th></tr>
+    <tr><td>MNLI: does B follow from A?</td><td class="num">392,000</td><td class="num">80.6</td><td class="num">82.1</td><td class="num">84.6</td><td class="num hit">86.7</td></tr>
+    <tr><td>SST-2: is the review positive?</td><td class="num">67,000</td><td class="num">93.2</td><td class="num">91.3</td><td class="num">93.5</td><td class="num hit">94.9</td></tr>
+    <tr><td>CoLA: is the sentence grammatical?</td><td class="num">8,500</td><td class="num">35.0</td><td class="num">45.4</td><td class="num">52.1</td><td class="num hit">60.5</td></tr>
+    <tr><td>RTE: does B follow from A?</td><td class="num">2,500</td><td class="num">61.7</td><td class="num">56.0</td><td class="num">66.4</td><td class="num hit">70.1</td></tr>
+    <tr><td><strong>Average of the eight tasks</strong></td><td class="num"></td><td class="num">74.0</td><td class="num">75.1</td><td class="num">79.6</td><td class="num hit">82.1</td></tr>
+  </table>
+  <p class="small"><strong>Best on all eight.</strong> Over the best earlier
+  system the gain is small where labels are many and the task was almost solved,
+  1.7 points on SST-2, and large where labels are few: 8.4 points on RTE, 15.1 on
+  CoLA. ELMo&rsquo;s vectors under a recurrent network average 71.0.</p>
+  <p class="small muted">Devlin et al., 2019, Table 1, test sets. CoLA is a
+  correlation multiplied by 100, the other three rows are accuracies.</p>
+</section>
+
+<section class="figslide" data-menu-title="◆ BERT · Beside people">
+  <h2>Reading and common sense, beside people</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-bert-people.svg" style="max-height: 440px"
+         alt="Three benchmarks, each with the best system before BERT, people and BERT-Large. SQuAD 1.1: 91.7, 91.2, 93.2. SQuAD 2.0: 78.0, 89.5, 83.1. SWAG: 78.0, 85.0, 86.3.">
+  </figure>
+  <p class="takeaway">Above people on two tests, which is not the same as
+  understanding like people. In SQuAD 1.1 the answer is always in the paragraph;
+  when it may be missing, people stay 6.4 points ahead.</p>
+  <p class="small muted">Devlin et al., 2019, Tables 2 to 4, test sets.</p>
+</section>
+
+<section data-menu-title="BERT · Why it succeeded">
+  <h2>Why BERT was such a success</h2>
+  <ol class="tight small">
+    <li><strong>One body for every task.</strong> Most tasks used to have their
+        own architecture. GPT had shown the other way a few months before: the
+        same body, a small new head and a few passes</li>
+    <li><strong>Few labels are enough.</strong> The language is already learned;
+        the labels only say what to do with it</li>
+    <li><strong>Both sides at once.</strong> The same network trained to read only
+        the left scores 77.8 on SQuAD 1.1 instead of 87.9</li>
+    <li><strong>It could grow.</strong> Attention works on all the words at once,
+        so more text and more parameters were affordable</li>
+    <li><strong>It was given away.</strong> Google published the code and the
+        weights in November 2018: pretraining needs a data centre, fine-tuning
+        one GPU</li>
+  </ol>
+  <div class="panel panel-fix">
+    <span class="panel-title">What came out of it</span>
+    In 2019 Google Search began to use BERT, at first for one English query in
+    ten in the United States. RoBERTa trained it longer, DistilBERT made it
+    smaller, and the sentence embeddings later in this lecture come from the same
+    family.
+  </div>
+</section>
+
+<section data-menu-title="The model we borrow">
+  <h2>The model we borrow: DistilBERT</h2>
+  <p class="small">A smaller BERT (Sanh et al., 2019), trained on the hidden words
+  and, at the same time, to give the same answers as BERT.</p>
+  <table class="small">
+    <tr><th></th><th class="num">BERT-Base</th><th class="num">DistilBERT</th></tr>
+    <tr><td>Blocks, heads per block</td><td class="num">12, 12</td><td class="num">6, 12</td></tr>
+    <tr><td>Parameters</td><td class="num">110 million</td><td class="num">40% fewer</td></tr>
+    <tr><td>Score on GLUE</td><td class="num"></td><td class="num">97% of BERT-Base&rsquo;s</td></tr>
+  </table>
+  <div class="panel panel-fix">
+    <span class="panel-title">Fine-tuning: what we do with it</span>
+    Keep the pretrained model, the <strong>body</strong>. Put a small new network
+    with random weights on top, the <strong>head</strong>, which answers
+    <em>positive</em> or <em>negative</em>: 66,955,010 parameters in all. Then
+    train everything on 2,000 labelled reviews, for one pass. The learning rate is
+    $2\times10^{-5}$, fifty times smaller than from scratch: large steps would
+    destroy what was pretrained.
+  </div>
+</section>
+
+<section class="figslide" data-menu-title="◆ Before fine-tuning">
+  <h2>Why fine-tune? Without it, every review is &ldquo;negative&rdquo;</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-bert-head.svg" style="max-height: 440px"
+         alt="The review goes into the body, DistilBERT, 99.1 percent of the weights, pretrained, which turns it into a vector of 768 numbers. The head, 0.9 percent of the weights, random, turns the vector into an answer. Of 3,000 test reviews 1,502 are positive and 1,498 negative. Before any training the model answers negative to all 3,000, so it is right on 49.9 percent.">
+  </figure>
+  <p class="takeaway">49.9% does not mean that DistilBERT knows nothing. The body
+  is ready; the head has random weights, and no label has told it yet what
+  <em>positive</em> looks like. That is what fine-tuning does.</p>
+</section>
+
+<section data-menu-title="Result">
+  <h2>The result</h2>
+  <table>
+    <tr><th>Model</th><th class="num">Test accuracy</th></tr>
+    <tr><td>Always one class</td><td class="num">50.0%</td></tr>
+    <tr><td>tf-idf + logistic regression, the same 2,000 reviews</td><td class="num">84.9%</td></tr>
+    <tr><td>GRU from scratch</td><td class="num">63.0%</td></tr>
+    <tr><td class="fix">DistilBERT, fine-tuned</td><td class="num hit">86.0%</td></tr>
+  </table>
+  <p class="lead fix">22.97 points over the model you
+  built.</p>
+  <p class="small">And only 1.07 points over a bag of words fitted on the same
+  2,000 labels &mdash; which is the second result of the afternoon, and the
+  less comfortable one. Every row but the first is scored on the same 3,000
+  test reviews.</p>
+</section>
+
+<section class="figslide" data-menu-title="◆ Everything, side by side">
+  <h2>Everything, measured the same way</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l22-final.svg"
+         alt="Bar chart of test accuracy for five models: always positive at 50.0%, a bag of words fitted on 2,000 reviews at 84.9%, the GRU from scratch at 63.0%, DistilBERT with an untrained head at 49.9%, and DistilBERT fine-tuned at 86.0%.">
+  </figure>
+  <p class="takeaway">Four of the five bars are on the same 3,000 held-out
+  reviews, with the same metric, computed by the same function.</p>
+</section>
+
+<section data-menu-title="Count the errors">
+  <h2>Say it in errors, not in points</h2>
+  <table>
+    <tr><th>Model</th><th class="num">Reviews misclassified, out of 3,000</th></tr>
+    <tr><td>GRU from scratch</td><td class="num fail">1,109</td></tr>
+    <tr><td class="fix">DistilBERT, fine-tuned</td><td class="num hit">420</td></tr>
+  </table>
+  <p class="big-num good">62%</p>
+  <p class="small">of the mistakes removed. Percentage points flatter a model
+  near the top of the range; the error count is the number the desk actually
+  cares about, because each one is a review someone has to fix by hand.</p>
+</section>
+
+<section data-menu-title="Where it earns its place">
+  <h2>Where the pretrained model earns its place</h2>
+  <p class="small">Measured here at one label budget: 2,000 reviews for
+  each model, scored on the same 3,000 test reviews.</p>
+  <table>
+    <tr><th>Model, fitted on 2,000 labels</th><th class="num">Test accuracy</th></tr>
+    <tr><td>tf-idf + logistic regression</td><td class="num">84.9%</td></tr>
+    <tr><td class="fix">DistilBERT, fine-tuned</td><td class="num hit">86.0%</td></tr>
+  </table>
+  <p class="small">Pretraining is knowledge the labels do not have to supply.
+  So the expectation is that its lead <em>grows</em> as labels get scarcer and
+  shrinks as they arrive &mdash; and the situation every real feedback desk
+  starts in is the scarce one.</p>
+  <p class="small muted">This notebook measures one point on that curve, not the
+  curve.</p>
+</section>
+
+<section data-menu-title="Measuring the curve">
+  <h2>What it would take to measure the curve</h2>
+  <div class="panel">
+    <span class="panel-title">The experiment, not run here</span>
+    Repeat the comparison at several label budgets, from a couple of hundred
+    reviews to several thousand, on one fixed test sample drawn at random
+    &mdash; the corpus ships all the positives first.
+  </div>
+  <ul class="tight small">
+    <li>Choose each model&rsquo;s budget on the validation split <strong>at every
+        size</strong>: the number of optimisation steps for the transformer, the
+        regularisation strength for the linear model</li>
+    <li>Fixing the epochs instead starves the smallest run of steps; fixing the
+        steps undertrains the largest. The two protocols can disagree about the
+        <em>sign</em> of the gap</li>
+  </ul>
+  <p class="small fail">That is several fine-tunes, more than a free CPU runs
+  inside a lecture. Until it is run, &ldquo;the pretraining is worth thousands
+  of labels&rdquo; is a hypothesis &mdash; not yet the number to quote to
+  whoever is paying for the annotation.</p>
+</section>
+
+<section data-menu-title="What did the work">
+  <h2>What did the work</h2>
+  <table>
+    <tr><th>Changed</th><th>Unchanged</th></tr>
+    <tr><td>the whole model, not just the table</td><td>the corpus, the split, the metric</td></tr>
+    <tr><td>attention instead of recurrence</td><td>the loss &mdash; still logits in</td></tr>
+    <tr><td>a much smaller learning rate</td><td>the training loop, line for line</td></tr>
+    <tr><td>one epoch instead of two</td><td>the evaluation function</td></tr>
+  </table>
+  <p class="small">Every row on the right is a decision you do not have to
+  re-make when the model changes. That is what the discipline of the earlier lectures bought.</p>
+</section>
+
+<section data-menu-title="Sentence embeddings">
+  <h2>One vector for a whole review</h2>
+  <p class="small">The desk also wants &ldquo;find me the ones like this
+  one&rdquo; and &ldquo;what do people keep complaining about?&rdquo;. Neither
+  is classification; both start from one unit-length vector per review, so that
+  a dot product is a cosine.</p>
+  <pre><code class="language-python" data-trim data-line-numbers="1-9|6-8|9">m  = AutoModel.from_pretrained("sentence-transformers/all-MiniLM-L6-v2")
+tk = AutoTokenizer.from_pretrained("sentence-transformers/all-MiniLM-L6-v2")
+
+enc  = tk(texts, truncation=True, max_length=256, padding=True,
+          return_tensors="pt")
+out  = m(**enc).last_hidden_state                  # (B, T, 384)
+mask = enc["attention_mask"].unsqueeze(-1).float()
+vec  = (out * mask).sum(1) / mask.sum(1)           # mean over REAL tokens
+vec  = torch.nn.functional.normalize(vec, dim=1)   # onto the unit sphere
+  </code></pre>
+  <p class="fail small">Line 8 is last lecture&rsquo;s padding bug in its other
+  costume. Divide by <code>out.shape[1]</code> instead of by
+  <code>mask.sum(1)</code> and every short review is scaled toward zero.</p>
+</section>
+
+<section data-menu-title="Search">
+  <h2>Semantic search, in two lines</h2>
+  <pre><code class="language-python" data-trim>
+sims = query_vec @ corpus_vecs.T          # (1, N) cosine similarities
+top  = np.argsort(-sims[0])[:3]
+  </code></pre>
+  <p>2,000 negative reviews, embedded once, 384 dimensions each. No
+  index, no training, no labels.</p>
+  <div class="panel">
+    <span class="panel-title">Compare with what it replaces</span>
+    A keyword search over the same corpus, using the tf-idf vectoriser from the
+    previous lecture. Same corpus, same queries, different notion of
+    &ldquo;similar&rdquo;.
+  </div>
+</section>
+
+<section data-menu-title="Search measured">
+  <h2>One query, two searches</h2>
+  <p class="small"><strong>Query:</strong> <em>&ldquo;the acting was wooden and unconvincing&rdquo;</em></p>
+  <div class="panel panel-fix">
+    <span class="panel-title">Nearest by embedding &mdash; cosine 0.555</span>
+    <span class="small">Ed Wood rides again. The fact that this movie was made should give any young aspiring film maker hope&hellip;</span>
+  </div>
+  <p class="small"><strong>Nearest by keyword overlap</strong> &mdash; tf-idf
+  cosine 0.194:</p>
+  <p class="small">&ldquo;This film was sheer boredom from beginning to end. Ok, so i salute Boorman for raising the worldwide recognition of events in Burma, but that is all he achieves&hellip;&rdquo;</p>
+  <p class="small muted">Two different reviews, and neither opens with the
+  query&rsquo;s words. The scores are not comparable across the two methods
+  &mdash; different spaces &mdash; and nothing here says which list is
+  <em>better</em>: that takes labelled queries and a ranking metric, which is
+  where the next lecture starts.</p>
+</section>
+
+<section data-menu-title="Clustering">
+  <h2>&ldquo;What do people keep complaining about?&rdquo;</h2>
+  <p>Cluster the 2,000 negative reviews in the same embedding
+  space. This is Lecture 6, unchanged &mdash; k-means, and the choice of $k$ by
+  silhouette rather than by eye.</p>
+  <pre><code class="language-python" data-trim>
+for k in (3, 4, 5, 6, 8, 10):
+    km = KMeans(n_clusters=k, n_init=10, random_state=42).fit(V)
+    print(k, silhouette_score(V, km.labels_, sample_size=1500,
+                              random_state=42))
+  </code></pre>
+  <p class="small muted">The vectors are on the unit sphere, so Euclidean
+  k-means and cosine k-means order the same points the same way.</p>
+</section>
+
+<section class="figslide" data-menu-title="◆ The complaint groups">
+  <h2>The groups, and how many</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l22-clusters.svg"
+         alt="Two panels: silhouette score against the number of clusters from 3 to 10, highest at 8, and a horizontal bar chart of the eight cluster sizes, from 438 reviews down to 40, labelled by the terms most characteristic of each cluster.">
+  </figure>
+  <p class="takeaway">The silhouette is low in absolute terms &mdash; complaint
+  text does not fall into well-separated balls &mdash; and the largest group is
+  still legible.</p>
+</section>
+
+<section data-menu-title="Groups measured">
+  <h2>The three largest groups</h2>
+  <table>
+    <tr><th class="num">Reviews</th><th>Terms most characteristic of the group</th></tr>
+    <tr><td class="num">438</td><td>bad, worst, terrible, seen</td></tr>
+    <tr><td class="num">373</td><td>flynn, actor, ed, bishop</td></tr>
+    <tr><td class="num">346</td><td>horror, zombie, cave, zombies</td></tr>
+  </table>
+  <p class="small">The terms are not the cluster centres. They are the words
+  whose average tf-idf weight is highest <em>inside</em> the group relative to
+  outside it &mdash; a group is named by what makes it different, not by what is
+  common everywhere.</p>
+  <p class="small">The second group is named by proper nouns &mdash; a handful
+  of films reviewed many times. That is a <em>topic</em>, not a complaint:
+  grouping finds what recurs, and deciding which recurrences the desk cares
+  about is still a person&rsquo;s job.</p>
+  <p class="small muted">8 groups in total, chosen by a
+  silhouette of 0.0167.</p>
+</section>
+
+<section data-menu-title="What the desk gets">
+  <h2>What the desk actually gets</h2>
+  <table>
+    <tr><th>They asked for</th><th>They get</th></tr>
+    <tr><td>a complaint flag</td><td>86.0% accurate: 420 errors in 3,000</td></tr>
+    <tr><td>&ldquo;find me ones like this&rdquo;</td><td>cosine search over 2,000 vectors</td></tr>
+    <tr><td>&ldquo;what recurs&rdquo;</td><td>8 groups, each named by its own words</td></tr>
+  </table>
+  <p class="small">Three deliverables, one pretrained representation, and one
+  afternoon. None of the three required a labelled example of the thing being
+  asked for except the first.</p>
+</section>
+
+<section data-menu-title="Where it is fitted">
+  <h2>Where is the vectoriser fitted?</h2>
+  <div class="panel">
+    <span class="panel-title">The task</span>
+    <em>&ldquo;Build a scikit-learn pipeline that vectorises the reviews with
+    tf-idf and classifies them with logistic regression, and report the test
+    accuracy.&rdquo;</em>
+  </div>
+  <p class="small">Stated like that, it is open in the same place as a scaler
+  fitted before the split (Lecture&nbsp;3), and this time the object being
+  fitted is not a scaler. Read the code and find where the vectoriser is
+  fitted, and on what.</p>
+</section>
+
+<section data-menu-title="The leaky code">
+  <h2>One way to write it</h2>
+  <pre><code class="language-python" data-trim data-line-numbers>vec = TfidfVectorizer(min_df=1, ngram_range=(1, 2))
+X   = vec.fit_transform(all_texts)            # every document
+y   = all_labels
+
+X_tr, X_te, y_tr, y_te = train_test_split(
+    X, y, test_size=0.25, random_state=42, stratify=y)
+
+clf = LogisticRegression(max_iter=2000, C=4.0).fit(X_tr, y_tr)
+print(f"accuracy {(clf.predict(X_te) == y_te).mean():.3f}")
+  </code></pre>
+  <p>It runs, it splits, it never fits the classifier on test rows, and it
+  reports a plausible number. But line 2 fits the vectoriser on every
+  document, the test rows included.</p>
+</section>
+
+<section data-menu-title="Measure it">
+  <h2>So measure it &mdash; twice</h2>
+  <p>The same experiment at two corpus sizes, because the answer depends on the
+  size and that is the lesson:</p>
+  <ul class="tight small">
+    <li><strong>25,000 documents</strong> &mdash; the whole
+        of IMDb, 3 seeds</li>
+    <li><strong>400 documents</strong> &mdash; the size
+        of a real feedback corpus in its first month,
+        20 seeds</li>
+  </ul>
+  <p class="small">Leaky and honest are run on identical splits with identical
+  seeds, so the difference is the leak and nothing else.</p>
+</section>
+
+<section class="figslide" data-menu-title="◆ The cost of the leak">
+  <h2>What the leak buys, per seed</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l22-leak.svg"
+         alt="Strip plot of the accuracy difference between the leaky and honest pipelines, one dot per seed, for a corpus of four hundred reviews and a corpus of twenty-five thousand, with the mean marked on each row.">
+  </figure>
+  <p class="takeaway">Read each row&rsquo;s spread before its mean. On 25,000
+  reviews the leak is small and steady; on 400 the seeds fall on both sides of
+  zero and the mean is lost inside that scatter &mdash; a null result.</p>
+</section>
+
+<section data-menu-title="Cost is not the argument">
+  <h2>Three leaks, and none of them loud</h2>
+  <p class="small">A scaler fitted before the split (Lecture&nbsp;3) raises no
+  error and makes the score optimistic by an amount the code does not tell you.
+  Lecture 8's per-batch mean was worth 0.067
+  accuracy points. Today&rsquo;s vectoriser leak is worth nothing you can measure.</p>
+  <div class="panel panel-fail">
+    <span class="panel-title">And that is not a reason to relax</span>
+    A leaked score and an honest score can be identical, so you cannot tell from
+    the number which one you are holding. The procedure is what separates them
+    &mdash; which is why the procedure is what gets checked in review, and why
+    the next slide matters more than this one.
+  </div>
+</section>
+
+<section data-menu-title="Duplicates">
+  <h2>The text leak that really is expensive</h2>
+  <p class="lead">The same document on both sides of the split.</p>
+  <p>No pipeline protects you from this: every object is fitted correctly, on
+  training rows only, and the test row is still one the model has memorised. On
+  scraped or user-submitted text it is the normal case, not the pathological
+  one &mdash; a resubmit button is enough.</p>
+  <pre><code class="language-python" data-trim>
+norm = lambda s: " ".join(s.lower().split())
+train_norm = set(norm(s) for s in train_x)
+dupes = sum(1 for s in test_x if norm(s) in train_norm)
+  </code></pre>
+</section>
+
+<section class="figslide" data-menu-title="◆ The duplicate leak">
+  <h2>The same pipeline, two splits</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l22-duplicates.svg"
+         alt="Two bars of reported accuracy with one-standard-deviation whiskers: a random split over rows, and a grouped split that keeps every copy of an entry on one side, the first visibly higher.">
+  </figure>
+  <p class="takeaway fail">A corpus where three reviews in ten were submitted
+  twice, and the same honest pipeline split two ways: at random over rows, and
+  grouped by entry so every copy stays on one side. Nothing was fitted on the
+  test set in either bar; the difference is entirely which rows the split
+  separated.</p>
+</section>
+
+<section data-menu-title="The catalogue">
+  <h2>The silent-failure catalogue so far</h2>
+  <table>
+    <tr><th>Failure</th><th>Diagnosed in</th><th class="num">Measured cost</th></tr>
+    <tr><td>Scaler fitted before the split</td><td>Lecture 3</td><td class="num">an optimistic score, and no error</td></tr>
+    <tr><td>Accuracy under class imbalance</td><td>Lecture 3</td><td class="num">a useless model above 90%</td></tr>
+    <tr><td>Missing <code>zero_grad()</code></td><td>Lecture 8</td><td class="num">66 points</td></tr>
+    <tr><td class="fail">Summarising at the padded last position</td><td class="fail">Lecture 17</td><td class="num fail">the state after the padding, and no error</td></tr>
+    <tr><td>Softmax before the loss</td><td>Lecture 17</td><td class="num">the wrong gradient, and no error</td></tr>
+    <tr><td>Vectoriser fitted before the split</td><td>today</td><td class="num">0.30 points &mdash; not distinguishable from zero</td></tr>
+    <tr><td class="fail">Duplicate documents across the split</td><td class="fail">today</td><td class="num fail">7.83 points</td></tr>
+  </table>
+</section>
+
+<section data-menu-title="Is that good">
+  <h2>Is 86.0% good?</h2>
+  <p class="small">Against the desk&rsquo;s own criterion: 420
+  reviews out of the 3,000 scored are routed wrongly, and nobody sees them
+  again. Whether that is acceptable depends on what happens to a missed
+  complaint, and we have not asked.</p>
+  <div class="panel panel-fix">
+    <span class="panel-title">What a defensible report says</span>
+    Quote the error count, not the percentage. Say which reviews are misread
+    &mdash; short ones, sarcastic ones, ones whose verdict is in the last
+    clause. Offer an abstain band around a probability of one half, and let the
+    desk choose how wide it is.
+  </div>
+  <p class="small muted">The model is not the deliverable. The routing decision
+  is.</p>
+</section>
+
+<section class="notebook-slide" data-menu-title="★ The notebook">
+  <h2>The notebook for this lecture</h2>
+  <p class="colab-line">
+    <a class="colab-btn" target="_blank"
+       href="https://colab.research.google.com/github/fabsilvestri/AIML-Course/blob/main/notebooks/lecture-18.ipynb">Open Lecture 18 in Colab</a>
+  </p>
+  <ul class="tight small">
+    <li><strong>Runs on free CPU.</strong> A small pretrained transformer, a
+        subsampled corpus, and a short fine-tune</li>
+    <li>Self-attention on three words, with every table printed; the
+        $\sqrt{d_k}$ at three widths; what <em>it</em> looks at in DistilBERT</li>
+    <li>The word <em>bank</em> in six sentences, the hidden words, the blanks
+        filled in, and the published results of BERT</li>
+    <li>Lecture&nbsp;17&rsquo;s GRU rebuilt, DistilBERT before and after one
+        pass of fine-tuning, and a bag of words on the same 2,000 labels, all
+        scored on the same 3,000 test reviews</li>
+    <li>Sentence embeddings for search and grouping; the vectoriser leak and the
+        duplicate leak measured</li>
+  </ul>
+  <div class="panel">
+    <span class="panel-title">What to change</span>
+    Fine-tune at <code>lr=1e-3</code>, the from-scratch model&rsquo;s rate. The
+    loss rises within twenty steps and never recovers: a pretrained body is
+    destroyed in tens of steps, not thousands.
+  </div>
+</section>
+
+<section data-menu-title="Design · The task">
+  <p class="kicker">Design exercise &middot; in the manner of an ML system-design interview</p>
+  <h2>The task: a social platform&rsquo;s comment-moderation system</h2>
+  <div class="panel">
+    <span class="panel-title">The brief</span>
+    A social platform&rsquo;s comments are where its users talk and its
+    advertisers sit. Its moderation system decides, as a comment is posted,
+    whether it is <strong>toxic</strong> &mdash; harassment, threats, slurs
+    &mdash; and outputs a probability, so the comment is posted, held for
+    review, or removed. Every error is read by someone: a missed threat by
+    its target, a held comment by its author. The business measures
+    retention, the review desk&rsquo;s cost, and fines for a missed removal
+    or denied appeal.
+  </div>
+  <ul class="tight small">
+    <li><strong>Given:</strong> comments labelled by the moderation team
+        &mdash; tens of thousands of the millions posted &mdash; and its
+        written policy</li>
+    <li><strong>Scale:</strong> millions of comments a day; toxic ones a few
+        in a hundred; a decision in tens of milliseconds</li>
+    <li><strong>Consumers of the output:</strong> the posting pipeline, the
+        review queue, appeals, and the regulator&rsquo;s report</li>
+  </ul>
+  <p class="small fix">Nine steps follow, each with the pitfall that catches a
+  first attempt and what to do about it. The model at the centre is
+  today&rsquo;s: a pretrained transformer with a new head, fine-tuned on few
+  labels, against a bag of words.</p>
+</section>
+
+<section data-menu-title="Design · 1 Frame it">
+  <h2>Step 1 &mdash; Frame it: a probability, a threshold that is policy, two kinds of error</h2>
+  <ul class="tight small">
+    <li>The model outputs $p(\text{toxic} \mid \text{text})$; the
+        <em>decision</em> &mdash; post, hold, remove &mdash; is a threshold on
+        it, and the threshold belongs to the trust-and-safety team, not the
+        model</li>
+    <li>Count the classes: a few in a hundred are toxic, so the anchor
+        &ldquo;always post&rdquo; is right almost always</li>
+    <li>Report both errors as counts &mdash; toxic comments posted, clean
+        comments held &mdash; beside the review desk&rsquo;s capacity, since
+        every held comment is a reviewer&rsquo;s time and a user waiting</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    Accuracy, and a threshold of one half because that is what
+    <code>argmax</code> gives. Under this imbalance accuracy cannot see the
+    toxic class at all, and one half is a policy chosen by nobody. Report
+    both error counts across a threshold sweep, and let the team choose
+    the operating point from what it can review and what a missed threat
+    costs.
+  </div>
+</section>
+
+<section data-menu-title="Design · 2 The label">
+  <h2>Step 2 &mdash; The label: what the moderators decided, and what they never saw</h2>
+  <ul class="tight small">
+    <li>A label is a moderator&rsquo;s decision under the written policy;
+        moderators disagree, so have more than one read a slice and record
+        the disagreement &mdash; it is the ceiling on any model</li>
+    <li>Quoting a slur to report it, sarcasm, and reclaimed words inside a
+        community are where the policy is hardest to apply, and where the
+        labels are noisiest</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    Labelling only what was reported or the old filter caught. The
+    positives are then the toxic comments the old system could find, and
+    every comment that was never reviewed is a negative that may not be one:
+    the model learns the old filter&rsquo;s blind spots as truth, and the
+    users it failed stay failed. Label a random sample of all posted comments
+    as well, and use that sample for every number reported.
+  </div>
+</section>
+
+<section data-menu-title="Design · 3 Split">
+  <h2>Step 3 &mdash; Split by time, and keep every copy of a comment on one side</h2>
+  <ul class="tight small">
+    <li>Train on earlier comments, validate on later ones, test on the latest:
+        slang, targets and coded words move by the month</li>
+    <li>Before splitting, normalise case and whitespace and group identical
+        comments &mdash; the same text pasted into fifty threads is the normal
+        case for abuse</li>
+    <li>Choose the threshold, the passes and the model on the validation
+        comments; read the test comments once</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    The same comment on both sides of the split. No pipeline protects you:
+    every object is fitted on training rows, and the test row is still one
+    the model memorised. On user-submitted text it is the leak that costs
+    points, and on pasted abuse it is everywhere &mdash; the launch score is
+    one no user sees. Group by normalised text, split by time, and count the
+    duplicates across the cut before trusting a score.
+  </div>
+</section>
+
+<section data-menu-title="Design · 4 The anchor">
+  <h2>Step 4 &mdash; The anchor: a bag of words, fitted where it should be</h2>
+  <ul class="tight small">
+    <li>tf-idf over words and adjacent pairs, logistic regression on top,
+        trained on the same labels the transformer will get: the number the
+        transformer has to beat, and the model that ships if it does not</li>
+    <li>Its regularisation strength chosen on the validation comments, not
+        left at the default &mdash; the anchor gets the same tuning budget as
+        the challenger</li>
+    <li>Its scoring time per comment written down: posting has a latency
+        budget the metric cannot see</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    <code>fit_transform</code> on every comment and <em>then</em> the split.
+    It runs, it splits, and it reports a plausible number &mdash; the
+    vectoriser has seen the test vocabulary. The measured cost is small, and
+    that is not the point: a leaked score and an honest one can be identical,
+    so the procedure is what is reviewed before release. The vectoriser is
+    fitted on training comments, inside a pipeline.
+  </div>
+</section>
+
+<section data-menu-title="Design · 5 Fine-tune">
+  <h2>Step 5 &mdash; The model: a pretrained body, a new head, few labels</h2>
+  <ul class="tight small">
+    <li>A pretrained transformer with a randomly initialised two-logit head;
+        every weight trained, at a learning rate tens of times smaller than
+        from scratch; cross-entropy on the logits</li>
+    <li>Few labels is where pretraining earns its place: the language is
+        already in the body, and the labels only have to say what the two
+        output units mean</li>
+    <li>Every word is scored against every other, and comments are short:
+        truncate at a length that keeps nearly every comment whole, and
+        measure the per-comment time against the posting pipeline&rsquo;s
+        budget</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    The from-scratch learning rate. The loss rises within tens of steps and
+    never recovers: a pretrained body is destroyed in tens of steps, not
+    thousands, and what remains scores like a random head &mdash; the majority
+    class, which posts everything. Small steps, few passes, and the number of
+    passes chosen on the validation comments.
+  </div>
+</section>
+
+<section data-menu-title="Design · 6 Pooling">
+  <h2>Step 6 &mdash; What fails without an error: the padding, in its other costume</h2>
+  <ul class="tight small">
+    <li>Batches are padded to the longest comment; the attention mask keeps
+        the padding out of the scores, and the pooled vector must be an
+        average over the <em>real</em> tokens only</li>
+    <li>The same vector, normalised, is what finds near-duplicates of a
+        removed comment and groups what users keep reporting</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    Dividing by the padded length instead of the mask&rsquo;s sum. Every short
+    comment is scaled towards zero, and short comments are where the insults
+    are: they cluster near the origin, look alike to the head, and the
+    near-duplicate search returns them for everything. Divide by the number
+    of real tokens, and assert that padding the same comment two ways gives
+    the same vector &mdash; the shapes will not tell you.
+  </div>
+</section>
+
+<section data-menu-title="Design · 7 Compare fairly">
+  <h2>Step 7 &mdash; Evaluate: against the anchor, at the same label budget, honestly</h2>
+  <ul class="tight small">
+    <li>Both models on the same labels and the same test comments, scored by
+        one function; say it in errors, not points &mdash; each error is a
+        comment someone reads</li>
+    <li>Each model&rsquo;s budget chosen on validation at every label size:
+        optimisation steps for the transformer, regularisation strength for
+        the linear model. Fixing either in advance can flip the sign of the
+        gap</li>
+    <li>Repeat at several label sizes, since the question the labelling
+        budget pays to answer is how many more labels the pretraining is
+        worth</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    A comparison in which the transformer&rsquo;s passes were tuned on
+    validation and the anchor&rsquo;s regularisation was left at its default.
+    The lead is then partly the tuning, and the lead over a bag of words on
+    the same labels is small enough that the tuning can be all of it. Tune
+    both on the same split, or the result is a claim about effort, not about
+    models.
+  </div>
+</section>
+
+<section data-menu-title="Design · 8 Review loop">
+  <h2>Step 8 &mdash; In production: rollout, the review loop, and who the errors fall on</h2>
+  <ul class="tight small">
+    <li>Three bands on the probability &mdash; post, hold for review, remove
+        &mdash; the hold band sized to the desk&rsquo;s capacity; appeals and
+        overturns flow back as labels</li>
+    <li>A share of traffic first, the old filter on the rest: hold rate,
+        overturn rate and latency compared; retrain on a recent window, as
+        coded words appear monthly; model team and desk share on-call</li>
+    <li>The model changes what is posted, so what is reported: review a
+        random slice of posts regardless of score</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    False positives concentrated on a dialect or a community, invisible in
+    the mean: the labels marked words toxic wherever they appeared, and the
+    model silences those who use them among themselves &mdash; users who
+    leave, and a regulator&rsquo;s case. Count errors per segment &mdash;
+    dialect, language, topic &mdash; before launch; route those segments to
+    the human band, not removal; read the overturns per segment as the live
+    measure.
+  </div>
+</section>
+
+<section data-menu-title="Design · 9 The pitfalls">
+  <h2>Step 9 &mdash; Ship it: the pipeline, and the pitfalls in one table</h2>
+  <p class="small">Moderator labels plus a random sample of posts
+  &rarr; duplicates grouped, split by time &rarr; bag-of-words anchor, fitted
+  and tuned on training rows &rarr; a pretrained body fine-tuned at a
+  small rate, pooled on real tokens &rarr; error counts at the same label
+  budget &rarr; thresholds set by the team &rarr; a share of traffic;
+  post, hold, remove; appeals as labels &rarr; retrain.</p>
+  <table class="smaller">
+    <tr><th>Pitfall</th><th>Address it by</th></tr>
+    <tr><td>Accuracy, and a threshold of one half</td><td>error counts both ways; operating point chosen by the team</td></tr>
+    <tr><td>Labels only where the old filter looked</td><td>a random sample of everything posted, several readers</td></tr>
+    <tr><td>The same comment on both sides</td><td>grouping by normalised text; splitting by time</td></tr>
+    <tr><td>The vectoriser fitted on all comments</td><td>fitted on training comments, inside the pipeline</td></tr>
+    <tr><td>The from-scratch learning rate</td><td>a small rate, few passes, chosen on validation</td></tr>
+    <tr><td>Pooling over the padding</td><td>dividing by the real token count; an invariance test</td></tr>
+    <tr><td>The anchor left untuned</td><td>each model&rsquo;s budget chosen on validation, at every label size</td></tr>
+    <tr><td>False positives on a dialect</td><td>errors per segment; the hold band; overturns read per segment</td></tr>
+  </table>
+</section>
+
+<section data-menu-title="Summary">
+  <h2>What we did</h2>
+  <ol class="tight smaller">
+    <li>Self-attention gives each word a query, a key and a value; scores every
+        query against every key; divides by $\sqrt{d_k}$, so that the softmax
+        does not saturate; and replaces each word with a weighted sum of the
+        values, so that <em>good</em> after <em>not</em> gets a new vector</li>
+    <li>A transformer adds several heads, a vector for the position, because
+        attention cannot see order, and stacks the result in blocks</li>
+    <li>BERT is such a stack, trained to guess hidden words in plain text: no
+        labels, a vector that depends on the sentence, and the best score on
+        all eight tasks of GLUE in 2018</li>
+    <li>Fine-tuned a pretrained transformer: 86.0%, against 63.0% for
+        Lecture&nbsp;17&rsquo;s GRU and 84.9% for a bag of words on the same
+        labels</li>
+    <li>Searched and grouped reviews with sentence embeddings, and measured two
+        leaks: the vectoriser, a null result, and duplicates, 7.83 points</li>
+    <li>Designed a social platform&rsquo;s comment-moderation system in nine
+        steps &mdash; a threshold that is policy, labels beyond what the old
+        filter caught, duplicates kept on one side of a split by time, a
+        vectoriser fitted where it should be, a body fine-tuned at a small
+        rate, pooling over real tokens, both models tuned on the same split,
+        a share of traffic first, and the errors counted per dialect before
+        launch</li>
+  </ol>
+  <div class="panel panel-when">
+    <span class="panel-title">Failure condition &mdash; position never reaches the model</span>
+    Attention is permutation equivariant: shuffle the tokens and the output shuffles with them. A model given no positional signal trains perfectly well while being unable to represent order at all, and no loss curve shows it.
+  </div>
+</section>
+
+<!-- BEGIN EXERCISES -->
+<section class="divider" data-menu-title="◆ Exercises · Lecture 18">
+  <p class="kicker">Not presented &mdash; for afterwards</p>
+  <h1>Exercises<br>Lecture 18</h1>
+  <p class="clock">five, in the style of the written paper</p>
+</section>
+
+<section data-menu-title="Exercises · 18">
+  <h2>Exercises &mdash; Lecture 18</h2>
+  <ul class="ex-list">
+    <li>Scaled dot-product attention divides by $\sqrt{d_k}$. State what the variance of the unscaled dot product is, and what the softmax does without the division. <span class="ex-marks">[5]</span></li>
+    <li>In a sentence of three words, the scaled scores of one word are $0$, $\ln 2$ and $\ln 5$, and the values of the three words are $(8, 0)$, $(0, 8)$ and $(8, 8)$. Compute the attention weights and the new vector of that word, and state what the new vector would be if the three scores were equal. <span class="ex-marks">[5]</span></li>
+    <li>A pretrained body is fine-tuned at $10^{-3}$, the rate that worked for the from-scratch model. Predict what happens, and state the rate the lecture uses instead. <span class="ex-marks">[4]</span></li>
+  </ul>
+  <p class="ex-note">Solutions on Lecture 19&rsquo;s deck.</p>
+</section>
+
+<section data-menu-title="Exercises · 18 (2)">
+  <h2>Exercises &mdash; Lecture 18 (continued)</h2>
+  <ul class="ex-list" style="counter-reset: ex 3">
+    <li>A tf-idf vectoriser is fitted on every document of a 400-review corpus, and the matrix is split afterwards. Measured, the leak is worth 0.30 points. Say where the vectoriser should be fitted, and why the small number is no reason to leave the code as it is. <span class="ex-marks">[4]</span></li>
+    <li>A corpus contains duplicate documents across the train/test split. State why no pipeline fixes it, and say how the split must assign the rows instead. <span class="ex-marks">[4]</span></li>
+  </ul>
+  <p class="ex-note">Solutions on Lecture 19&rsquo;s deck.</p>
+</section>
+
+<section class="divider" data-menu-title="◇ Solutions · Lecture 17">
+  <p class="kicker">The five set at the end of Lecture 17</p>
+  <h1>Solutions<br>Lecture 17</h1>
+  <p class="clock">not part of this lecture</p>
+</section>
+
+<section data-menu-title="Solutions · 17">
+  <h2>Solutions &mdash; Lecture 17</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>1.</strong> Replacing only the embedding table with Google's word2vec moved test accuracy from 63.0% (our words, random&hellip;</p>
+      <p class="lead"><span class="fix">So that the measurement says which change did the work: the table alone, tuned, was worth over 19 points with the classifier unchanged. Frozen, Google's vectors already gave 74.2%, so more than half the gain is in the vectors as they come, and tuning them on the 5,000 labels adds the rest.</span></p>
+      <ul class="tight smaller">
+        <li>Changing the table and the reader at once and reporting the total says nothing about either</li>
+        <li>Frozen against tuned is one boolean, and it separates what the vectors bring from what adapting them adds</li>
+      </ul>
+    </div>
+    <div>
+      <p class="smaller"><strong>2.</strong> State the gradient of cross-entropy with respect to the logits for a one-hot target, and what each row of&hellip;</p>
+      <p class="lead"><span class="fix">$\partial L/\partial \mathbf{z} = \mathbf{p} - \mathbf{y}$, prediction minus target; each row sums to zero.</span></p>
+      <ul class="tight smaller">
+        <li>Both the softmax output and the one-hot target sum to one</li>
+        <li>The deck checks it against autograd on one row of five classes</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section data-menu-title="Solutions · 17 (2)">
+  <h2>Solutions &mdash; Lecture 17 (2)</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>3.</strong> A classifier's forward ends in a softmax, and its output is passed to nn.CrossEntropyLoss. State what happens&hellip;</p>
+      <p class="lead"><span class="fix">Nothing raises and the model still trains, but the softmax is applied twice, so the gradient it trains on is not $\mathbf{p} - \mathbf{y}$. Return the logits and let the loss apply the softmax.</span></p>
+      <ul class="tight smaller">
+        <li><code>nn.CrossEntropyLoss</code> applies the softmax itself, so it expects logits</li>
+        <li>A failure that trains and reports a number is the kind no shape check catches</li>
+      </ul>
+    </div>
+    <div>
+      <p class="smaller"><strong>4.</strong> A padded batch is fed to a GRU without pack_padded_sequence. State what the returned state summarises for a&hellip;</p>
+      <p class="lead"><span class="fix">The review followed by its padding: the state after the zeros, not after the last word. Pad the same review two different ways and require the logits not to move.</span></p>
+      <ul class="tight smaller">
+        <li>Packing hands the recurrent layer only the real timesteps</li>
+        <li>An output-shape test cannot see this; an invariance test can</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section data-menu-title="Solutions · 17 (3)">
+  <h2>Solutions &mdash; Lecture 17 (3)</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>5.</strong> Enlarging a word vocabulary drives the share of unseen distinct test words down, but even the full&hellip;</p>
+      <p class="lead"><span class="fix">A word vocabulary is closed and language is not. Subword tokenisation.</span></p>
+      <ul class="tight smaller">
+        <li>The next review can always contain a word nobody has written yet, and the unseen words are the rare, informative ones</li>
+        <li>Starting from characters covers every string by construction, so the floor is zero rather than 61.3%</li>
+      </ul>
+    </div>
+  </div>
+</section>
+<!-- END EXERCISES -->
+<section class="divider" data-menu-title="Next">
+  <p class="kicker">Lecture 19 &middot; Lecture notes</p>
+  <h1>Information retrieval:<br>the lexical foundation</h1>
+  <p class="small">
+    The retrieval problem: a query, a corpus, a ranking &mdash; and why it is
+    not classification<br>
+    BM25, built one correction at a time: term frequency, saturation, inverse
+    document frequency, length<br>
+    Evaluating a ranking: precision@k, reciprocal rank, average precision, NDCG<br>
+    Where the relevance judgements come from, on SciFact
+  </p>
+  <p class="clock">Beyond the textbook, and examinable</p>
+</section>
+</div>
+</div>
+
+<div class="deck-footer">
+  Applications of Machine Learning
+  <span class="sep">&middot;</span> Lecture 18
+  <span class="sep">&middot;</span> Attention and transformers
+</div>
+
+<script src="../assets/js/print-mode.js"></script>
+<script src="../lib/reveal.js/dist/reveal.js"></script>
+<script src="../lib/reveal.js/plugin/notes/notes.js"></script>
+<script src="../lib/reveal.js/plugin/highlight/highlight.js"></script>
+<script src="../lib/reveal.js/plugin/math/math.js"></script>
+<script src="../lib/reveal.js/plugin/search/search.js"></script>
+<script src="../lib/reveal.js/plugin/zoom/zoom.js"></script>
+<script src="../lib/reveal-menu/menu.js"></script>
+<script src="../lib/reveal-chalkboard/plugin.js"></script>
+
+<script>
+Reveal.initialize({
+  // Flush-left, fixed-top. Centring both axes swung the h2 baseline
+  // 16px-241px across the deck, and made overflow invisible.
+  center: false,
+  hash: true,
+  slideNumber: 'c/t',
+  history: false,
+  transition: 'slide',
+  transitionSpeed: 'fast',
+  width: 1280,
+  height: 720,
+  margin: 0.055,
+  minScale: 0.2,
+  maxScale: 2.0,
+  pdfSeparateFragments: false,
+
+  katex: {
+    local: '../lib/katex',
+    delimiters: [
+      { left: '$$',  right: '$$',  display: true  },
+      { left: '$',   right: '$',   display: false },
+      { left: '\\(', right: '\\)', display: false },
+      { left: '\\[', right: '\\]', display: true  }
+    ],
+    ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
+  },
+
+  menu: {
+    side: 'left',
+    numbers: true,
+    titleSelector: 'h1, h2, h3',
+    useTextContentForMissingTitles: false,
+    hideMissingTitles: false,
+    markers: true,
+    custom: false,
+    themes: false,
+    transitions: false,
+    openButton: true,
+    openSlideNumber: true,
+    keyboard: true
+  },
+
+  chalkboard: {
+    boardmarkerWidth: 3,
+    chalkWidth: 5,
+    chalkEffect: 0.4,
+    toggleChalkboardButton: { left: '78px', bottom: '30px', top: 'auto', right: 'auto' },
+    toggleNotesButton:      { left: '30px', bottom: '30px', top: 'auto', right: 'auto' }
+  },
+
+  customcontrols: { controls: [] },
+
+  plugins: [
+    RevealNotes,
+    RevealHighlight,
+    RevealMath.KaTeX,
+    RevealSearch,
+    RevealZoom,
+    RevealMenu,
+    RevealChalkboard
+  ]
+}).then(() => {
+  // Suppress the footer on full-bleed slides, where it is unreadable.
+  const footer = document.querySelector('.deck-footer');
+  const syncFooter = () => {
+    const s = Reveal.getCurrentSlide();
+    if (!s || !footer) return;
+    footer.classList.toggle('is-hidden',
+      s.classList.contains('divider') || s.classList.contains('title-slide'));
+  };
+  Reveal.on('slidechanged', syncFooter);
+  syncFooter();
+});
+</script>
+
+</body>
+</html>

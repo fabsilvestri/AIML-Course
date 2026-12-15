@@ -1,0 +1,1229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <link rel="icon" href="../assets/img/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="../assets/img/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="../assets/img/favicon-180.png">
+  <meta name="theme-color" content="#0b3d62">
+<title>Lecture 16 — Recurrent networks</title>
+
+<link rel="stylesheet" href="../lib/reveal.js/dist/reset.css">
+<link rel="stylesheet" href="../lib/reveal.js/dist/reveal.css">
+<link rel="stylesheet" href="../lib/reveal.js/dist/theme/white.css" id="theme">
+<link rel="stylesheet" href="../lib/reveal.js/plugin/highlight/monokai.css">
+<link rel="stylesheet" href="../lib/reveal-menu/menu.css">
+<link rel="stylesheet" href="../lib/reveal-chalkboard/style.css">
+<link rel="stylesheet" href="../assets/css/custom.css">
+  <link rel="stylesheet" href="../assets/css/print.css" media="print">
+</head>
+<body>
+
+<div class="reveal eqn-centre">
+<div class="slides">
+
+<!-- 1 -->
+<section class="title-slide" data-menu-title="Title">
+  <h1>Recurrent networks</h1>
+  <p class="subtitle">Chicago transit ridership</p>
+  <p><span class="badge badge-lec">Lecture 16</span>
+     <span class="badge badge-ch">G&eacute;ron Ch. 13</span></p>
+  <p class="meta">
+    Applications of Machine Learning<br>
+    BSc Mathematics of Artificial Intelligence &middot; Third year
+  </p>
+</section>
+
+<!-- 2 -->
+<section data-menu-title="The task">
+  <h2>The task: how many people will take the train the next day?</h2>
+  <p>You are a data scientist at the transit authority of a large city.</p>
+  <div class="panel">
+    <span class="panel-title">The task</span>
+    Every evening, forecast how many people will board the <strong>rail</strong>
+    network the next day. What you have: the number of boardings on every past
+    day, back to 2001. What you produce: one number. It decides how many trains
+    and crews are scheduled.
+  </div>
+  <div class="cols">
+    <div>
+      <p class="small"><strong>Too high</strong></p>
+      <p class="smaller">Empty trains run: fuel and crew hours wasted.</p>
+    </div>
+    <div>
+      <p class="small"><strong>Too low</strong></p>
+      <p class="smaller">Passengers are left on crowded platforms at the peak.</p>
+    </div>
+  </div>
+  <p class="small">Nobody has to label anything: once the next day has happened,
+  its count <em>is</em> the label.</p>
+</section>
+
+<!-- 3 -->
+<section data-menu-title="Today">
+  <h2>Today</h2>
+  <ol>
+    <li><strong>A time series, and how to forecast it</strong> &mdash; what a
+        series is, forecasts that need no model, a linear model on the last eight
+        weeks, and how to score a forecast honestly</li>
+    <li><strong>The recurrent network</strong> &mdash; a cell that reads one day
+        at a time and keeps a memory, and how it is trained</li>
+    <li><strong>Making it better</strong> &mdash; more inputs, gated cells
+        (LSTM and GRU), every model on the same days, fourteen days ahead, and
+        what March 2020 did to them</li>
+    <li><strong>Design exercise</strong> &mdash; an energy retailer&rsquo;s
+        next-day demand forecast, in nine steps</li>
+  </ol>
+  <p class="small muted">No new derivation today.
+  <span class="scope scope-exam">examinable</span> scoring a forecast forward in
+  time, the recurrent cell, and what each gate is for.</p>
+  <p class="colab-line">
+    <a class="colab-btn" target="_blank"
+       href="https://colab.research.google.com/github/fabsilvestri/AIML-Course/blob/main/notebooks/lecture-16.ipynb">Open Lecture 16 in Colab</a>
+  </p>
+</section>
+
+<!-- 4 -->
+<section data-menu-title="What a time series is">
+  <h2>What a time series is</h2>
+  <p>One quantity measured at regular steps, kept <strong>in order</strong>.
+  Here: the number of rail boardings on each day.</p>
+  <div class="eqn-box">
+    $$y_1,\; y_2,\; \dots,\; y_{t-1},\; y_t \qquad\qquad
+      y_t = \text{boardings on day } t$$
+  </div>
+  <ul class="tight small">
+    <li>Day $t$ is <em>today</em>. Then $t+1$ is the day we forecast, $t-1$ the
+        day before today, $t-6$ the day one week before $t+1$</li>
+    <li>A <strong>forecast</strong> $\hat{y}_{t+1}$ is made on day $t$ from the
+        values already observed: $y_t, y_{t-1}, y_{t-2}, \dots$ and nothing
+        later</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">What is new compared with every dataset so far</span>
+    Houses, passengers, images: the order of their rows meant nothing. Here the
+    order <em>is</em> the information, and the future is not
+    available when the forecast is made. Every new idea today follows from
+    these two facts.
+  </div>
+</section>
+
+<!-- 5 -->
+<section class="figslide" data-menu-title="◆ Twenty years">
+  <h2>Look at the series before anything else</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l19-series.svg"
+         alt="Monthly mean daily boardings for bus and rail from 2001 to 2021: bus drifts down from about 800,000, rail climbs from about 500,000 to about 700,000, and both collapse to a fraction of that in March 2020.">
+  </figure>
+  <p class="takeaway">Each point is one month&rsquo;s average day. Bus drifts down,
+  rail rises and then falls, and in March 2020 both collapse. We work on one
+  stable stretch of rail: 2016 to the end of May 2019, 1,247 days.</p>
+</section>
+
+<!-- 6 -->
+<section class="figslide" data-menu-title="◆ Ten weeks">
+  <h2>Zoom in: the same shape every week</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l19-weekly.svg"
+         alt="Daily bus and rail boardings from March to May 2019, showing a sharp repeating seven-day sawtooth with deep troughs on the shaded weekend bands, and one extra trough at the end of May.">
+  </figure>
+  <p class="takeaway">Ten weeks, one point per day. Working days near the top,
+  weekend days at about half, repeating every seven days; the extra dip at the
+  end of May is a public holiday. A pattern that repeats with a fixed period is
+  called <strong>seasonality</strong>; a slow drift of the level, like the
+  previous slide&rsquo;s, is called <strong>trend</strong>.</p>
+</section>
+
+<!-- 7 -->
+<section class="figslide" data-menu-title="◆ Copy last week">
+  <h2>The simplest forecast: copy the same day last week</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l19-naive.svg"
+         alt="Rail boardings from March to May 2019 with the forecast that copies the value seven days earlier drawn dashed on top; the two lines nearly coincide, and the error panel below is small except for one large negative bar on the public holiday at the end of May.">
+  </figure>
+  <p class="takeaway">The dashed line forecasts each day with the value seven days
+  earlier, $\hat{y}_{t+1} = y_{t-6}$. It needs no training, follows the weekly
+  shape almost exactly, and fails where the shape breaks: on the holiday it
+  forecasts an ordinary working day.</p>
+</section>
+
+<!-- 8 -->
+<section data-menu-title="The metric">
+  <h2>How far off, on average: the mean absolute error</h2>
+  <div class="eqn-box">
+    $$\mathrm{MAE} \;=\; \frac{1}{m}\sum_{i=1}^{m} \left|\hat{y}_i - y_i\right|$$
+  </div>
+  <ul class="tight small">
+    <li>For each of the $m$ days scored, the size of the miss, in riders; then
+        the average. An MAE of fifty thousand means a typical day is missed by
+        about fifty thousand riders</li>
+    <li>In riders, the unit the operations team plans in. A squared error would
+        let a single holiday miss outweigh weeks of ordinary days</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">The trap in a percentage error (MAPE)</span>
+    It divides each miss by the true value. On a holiday ridership is low, so
+    the same miss counts several times over &mdash; exactly on the days where
+    every forecast is weakest. Use it as a second opinion, never as the target.
+  </div>
+</section>
+
+<!-- 9 -->
+<section class="figslide" data-menu-title="◆ The number to beat">
+  <h2>Four forecasts that need no model: the number to beat</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l19-baselines.svg"
+         alt="Horizontal bars of mean absolute error for four model-free forecasts: predicting a constant is worst at about 160,000, copying the previous day about 131,000, copying two weeks ago about 61,000, and copying last week best at about 55,000.">
+  </figure>
+  <p class="takeaway">Each bar is a fixed rule scored on the same 1,191 days.
+  Copying last week wins: <strong>55,399</strong> riders, 12.0% of a typical
+  day, and <strong>2.4 times</strong> better than copying the day before &mdash;
+  the weekly cycle says more than the most recent day. A model that cannot beat
+  55,399 is not worth running.</p>
+</section>
+
+<!-- 10 -->
+<section class="figslide" data-menu-title="◆ Windows">
+  <h2>From a series to a table: windows of past days</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-window.svg"
+         alt="Three rows of day cells. In each row six consecutive days are shaded as the input and the day after them is the label; each row starts one day later than the one above, so rows 1 and 2 share five of their six inputs.">
+  </figure>
+  <p class="small">Cut the series into rows. A row&rsquo;s features are the
+  <strong>56 days</strong> up to today &mdash; eight whole weeks &mdash; and its
+  label is the next day. The value $k$ days before today, $y_{t-k}$, is called a
+  <strong>lag</strong>: a row holds lags 0 to 55. The 1,247 days give 1,191
+  rows.</p>
+</section>
+
+<!-- 11 -->
+<section data-menu-title="The linear model">
+  <h2>A first model that learns: linear regression on the window</h2>
+  <div class="eqn-box">
+    $$\hat{y}_{t+1} \;=\; b \;+\; \sum_{k=0}^{55} w_k\, y_{t-k}$$
+  </div>
+  <p class="small">The linear regression of Lecture 3, with the 56 lags as its
+  features: fitting chooses the 56 weights $w_k$ and the bias $b$ that make the
+  squared error on the training rows as small as possible.</p>
+  <div class="panel panel-fix">
+    <span class="panel-title">It contains the baseline</span>
+    Set $w_6 = 1$ and every other weight and $b$ to zero: the formula becomes
+    $\hat{y}_{t+1} = y_{t-6}$, which is <em>copy last week</em>. The fit can
+    choose that setting, or any other that does better on the training rows
+    &mdash; for instance a little weight on the day before as well.
+  </div>
+</section>
+
+<!-- 12 -->
+<section data-menu-title="Scored forward">
+  <h2>Scoring it the way it will be used: fit on the past, forecast the future</h2>
+  <p class="small">In service the model only ever has the past, so score it the
+  same way. Fit on the rows whose forecast day is before the end of 2018. Then
+  forecast each of the 151 days that follow, January to May 2019, one at a time,
+  each from the 56 real days before it. The model is not refitted, and never sees
+  a day&rsquo;s count before forecasting it.</p>
+  <table class="smaller">
+    <tr><th>Forecast, the same 151 days</th><th class="num">MAE</th></tr>
+    <tr><td>Copy last week</td><td class="num">64,815</td></tr>
+    <tr><td>Linear regression on the 56 lags</td><td class="num">56,446</td></tr>
+  </table>
+  <p class="lead">The linear model is <strong>12.9%</strong> better than copying
+  last week.</p>
+  <p class="small">Copying last week scores 64,815 here, not the 55,399 it scored
+  over all 1,191 days: early 2019 is harder for every forecast. So compare a model
+  with the baseline on the <em>same</em> days. From here on, every model in this
+  lecture is scored on these same 151 days.</p>
+</section>
+
+<!-- 13 -->
+<section data-menu-title="What the linear model cannot do">
+  <h2>What a linear model on the window cannot do</h2>
+  <ul class="tight small">
+    <li>Each lag has <strong>one fixed weight</strong>, whatever happened: the
+        weight on &ldquo;one week ago&rdquo; is the same after a holiday week as
+        after an ordinary one</li>
+    <li>It is linear: it cannot express &ldquo;if the day before was a holiday,
+        then&hellip;&rdquo;</li>
+    <li>It sees 56 separate columns. Nothing in it knows that column 30 comes
+        right after column 29</li>
+  </ul>
+  <div class="panel panel-fix">
+    <span class="panel-title">The idea of a recurrent network</span>
+    Read the days <strong>in order, one at a time</strong>, and keep a running
+    summary of what has been read so far: a <strong>memory</strong>. After the
+    last day of the window, forecast from that summary.
+  </div>
+</section>
+
+<!-- 14 -->
+<section class="figslide" data-menu-title="◆ The cell and its loop">
+  <h2>A recurrent cell: its memory goes back into it</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-rnn-loop.svg"
+         alt="A single cell receives the day's riders from below and sends out a new memory h_t to the right; a red arrow leaves that output, goes up and over, and comes back down into the top of the same cell as the memory of the next day.">
+  </figure>
+  <p class="takeaway">Backpropagation (Lecture 8) walks the computational graph
+  backwards from the loss, one node at a time. A loop gives that walk no order to
+  follow: to train the cell, the loop has to go first.</p>
+</section>
+
+<!-- 15 -->
+<section class="figslide" data-menu-title="◆ One cell, day after day">
+  <h2>The same cell, drawn out: no loop left</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-rnn-unroll.svg"
+         alt="A row of identical cells, one per day of the window. Each cell receives the day's riders from below and the memory h from the cell on its left, and passes a new memory to the right; after the last day a dense layer turns the final memory into the next day's forecast.">
+  </figure>
+  <p class="takeaway">At each step the cell takes two things &mdash; the
+  day&rsquo;s value and the memory from the step before &mdash; and produces a new
+  memory. After day 56 a dense layer turns the last memory into the forecast. It is
+  <strong>one small network, used 56 times</strong>, with the same weights every
+  time.</p>
+</section>
+
+<!-- 16 -->
+<section data-menu-title="The cell, in equations">
+  <h2>The cell, written out</h2>
+  <div class="eqn-box">
+    $$\mathbf{h}_t \;=\; \phi\!\left(\mathbf{W}_x^{\mathsf T}\mathbf{x}_t
+    \;+\; \mathbf{W}_h^{\mathsf T}\mathbf{h}_{t-1} \;+\; \mathbf{b}\right)$$
+    <p class="eqn-label">one step of a recurrent layer</p>
+  </div>
+  <ul class="tight small">
+    <li>$\mathbf{x}_t$ &mdash; the input on day $t$ (here, that day&rsquo;s
+        riders); $\mathbf{h}_t$ &mdash; the memory after reading it, a vector
+        whose length we choose; $\phi$ &mdash; a non-linearity such as tanh</li>
+    <li>Remove the term $\mathbf{W}_h^{\mathsf T}\mathbf{h}_{t-1}$ and this is
+        the dense layer of Lecture 7, $\phi(\mathbf{X}\mathbf{W} + \mathbf{b})$.
+        That one term is how the past reaches the present</li>
+    <li>$\mathbf{W}_x$, $\mathbf{W}_h$ and $\mathbf{b}$ do not depend on $t$:
+        <strong>the same weights at every step</strong></li>
+  </ul>
+  <p class="small">Whatever the network needs to remember about the earlier days
+  has to fit in $\mathbf{h}_t$.</p>
+</section>
+
+<!-- 17 -->
+<section data-menu-title="Four shapes">
+  <h2>Four shapes of recurrent model</h2>
+  <table class="smaller">
+    <tr><th>Shape</th><th>Input</th><th>Output</th><th>Example</th></tr>
+    <tr><td>sequence to vector</td><td>a sequence</td><td>one vector</td><td class="fix">today: 56 days in, the next day out</td></tr>
+    <tr><td>vector to sequence</td><td>one vector</td><td>a sequence</td><td>a caption from an image</td></tr>
+    <tr><td>sequence to sequence</td><td>a sequence</td><td>an output at every step</td><td>a label for every word of a sentence</td></tr>
+    <tr><td>encoder&ndash;decoder</td><td>a sequence</td><td>another sequence</td><td>translation</td></tr>
+  </table>
+  <p class="small">Today uses only the first. The fourth is Lecture 18.</p>
+</section>
+
+<!-- 18 -->
+<section data-menu-title="The model">
+  <h2>The model, in eleven lines</h2>
+  <pre><code class="language-python" data-trim>
+import torch.nn as nn
+
+class SimpleRnn(nn.Module):
+    def __init__(self, input_size=1, hidden_size=32, output_size=1):
+        super().__init__()
+        self.rnn = nn.RNN(input_size, hidden_size, batch_first=True)
+        self.head = nn.Linear(hidden_size, output_size)
+
+    def forward(self, X):                      # X: [batch, time, series]
+        outputs, last_state = self.rnn(X)
+        return self.head(outputs[:, -1])       # only the final step
+  </code></pre>
+  <p class="small">One window is a tensor [56, 1]: 56 days, one series. A batch
+  stacks several windows, [batch, 56, 1]. <code>batch_first=True</code> says the
+  batch comes first; without it the module silently reads that dimension as
+  time.</p>
+</section>
+
+<!-- 19 -->
+<section data-menu-title="Scaling a series">
+  <h2>Scale the series, with the training period only</h2>
+  <ul class="tight small">
+    <li>Networks train best on inputs of about one. Ridership is in the hundreds
+        of thousands, so every value is divided by a fixed scale &mdash; the
+        notebook uses one million</li>
+    <li>If the scale is a statistic of the data &mdash; a mean, a maximum
+        &mdash; compute it on the training period only. A statistic computed on
+        the whole series has seen the days that will be scored: the same leak as
+        in every lecture, easier to miss here because the series looks like one
+        object</li>
+    <li>Multiply the forecast back before computing the MAE: the error is
+        reported in riders</li>
+  </ul>
+</section>
+
+<!-- 20 -->
+<section data-menu-title="Training loop">
+  <h2>Training it: the loop of Lecture 8</h2>
+  <pre><code class="language-python" data-trim>
+model = SimpleRnn()
+loss_fn = nn.HuberLoss(delta=0.05)
+opt = torch.optim.SGD(model.parameters(), lr=0.05, momentum=0.9)
+
+for epoch in range(200):
+    model.train()
+    for Xb, yb in loader:
+        opt.zero_grad()
+        loss_fn(model(Xb), yb).backward()
+        opt.step()
+  </code></pre>
+  <p class="small muted">Forward, loss, backward, step, with <code>loader</code>
+  giving the training windows in mini-batches of 32. Nothing here is new except
+  the loss, explained on the next two slides.</p>
+</section>
+
+<!-- 21 -->
+<section class="figslide" data-menu-title="◆ Which loss">
+  <h2>Which loss to train on: how hard does each miss pull?</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l19-huber.svg"
+         alt="Two panels against the size of the miss, from minus 200,000 to plus 200,000 riders, with the band between minus and plus 50,000 shaded. Left, the loss: squared error is a parabola that climbs steeply, absolute error a V, and Huber follows the parabola inside the band and runs parallel to the V outside it. Right, the gradient: squared error is a straight rising line, absolute error a step that jumps from minus to plus at zero, and Huber rises with the squared line inside the band and stays flat outside it.">
+  </figure>
+  <p class="takeaway">Gradient descent moves the weights in proportion to the
+  gradient of the loss, so the gradient is how hard a miss <strong>pulls</strong>
+  on the weights. Under squared error the pull grows with the miss; under absolute
+  error it is the same for every miss. Huber takes one inside the band and the
+  other outside it.</p>
+</section>
+
+<!-- 22 -->
+<section data-menu-title="Huber">
+  <h2>Huber: squared for small misses, absolute for big ones</h2>
+  <table class="smaller">
+    <tr><th>Loss</th><th>How hard a miss $e$ pulls</th></tr>
+    <tr><td>squared error</td><td>in proportion to $e$: a few holidays missed by a lot steer the fit</td></tr>
+    <tr><td>absolute error</td><td>the same for every $e$: even a tiny miss pulls fully, so the steps never shrink</td></tr>
+    <tr><td>Huber</td><td>like squared up to $\delta$, then capped: gentle near the fit, bounded on a holiday</td></tr>
+  </table>
+  <div class="eqn-box">
+    $$L_\delta(e) \;=\; \begin{cases}
+      \tfrac{1}{2}e^{2} & |e| \le \delta\\[2pt]
+      \delta\left(|e| - \tfrac{1}{2}\delta\right) & |e| &gt; \delta
+    \end{cases}$$
+  </div>
+  <p class="small">Here $\delta = 0.05$ on the series divided by one million: a
+  miss of 50,000 riders. The network is trained on Huber and reported in MAE:
+  the loss is what the optimiser descends, the metric is what the operations
+  team reads.</p>
+</section>
+
+<!-- 23 -->
+<section data-menu-title="Backpropagation through time">
+  <h2>How it is trained: backpropagation through time</h2>
+  <p>Drawn out over the 56 days, the network is a 56-layer network whose layers
+  share one set of weights. Backpropagation (Lecture 8) works on it unchanged:
+  that is all &ldquo;through time&rdquo; means.</p>
+  <div class="panel panel-when">
+    <span class="panel-title">The problem it brings</span>
+    The gradient that reaches the first day of the window has travelled back
+    through 56 steps, multiplied at every step by the <em>same</em> matrix.
+    Multiply by one matrix 56 times and the result shrinks towards zero or
+    blows up, unless that matrix neither shrinks nor stretches. When it shrinks,
+    the early days stop influencing the training: the network cannot learn to
+    remember them.
+  </div>
+  <p class="small">The fix is a different cell, later today.</p>
+  <a class="anim-link" href="../animations/lecture-16.html#bptt" target="_blank">Animation</a>
+</section>
+
+<!-- 24 -->
+<section data-menu-title="First result">
+  <h2>First result: the recurrent network, forecasting forward</h2>
+  <table class="smaller">
+    <tr><th>Forecast, the same 151 days</th><th class="num">MAE</th></tr>
+    <tr><td>Copy last week</td><td class="num">64,815</td></tr>
+    <tr><td>Linear regression on the 56 lags, least squares</td><td class="num">56,446</td></tr>
+    <tr><td>The same linear model, trained like the network (Huber loss, gradient descent)</td><td class="num">49,312</td></tr>
+    <tr><td>Simple RNN, rail only</td><td class="num">49,073</td></tr>
+  </table>
+  <ul class="tight small">
+    <li>Trained the network&rsquo;s way &mdash; Huber loss, gradient descent
+        &mdash; the same linear model scores 49,312 instead of 56,446: how a
+        model is trained matters as much as which model it is</li>
+    <li>The simple RNN is no better than that linear model. Reading the days in
+        order has not paid yet; the next slides add what does</li>
+  </ul>
+</section>
+
+<!-- 25 -->
+<section data-menu-title="Look at the forecast">
+  <h2>Look at the forecast, not only at the number</h2>
+  <ul class="tight small">
+    <li>Training and validation loss after every epoch: a growing gap between
+        them is overfitting</li>
+    <li>The forecast plotted against the truth, on days the model has not been
+        fitted on</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">The failure a plot catches and a number does not</span>
+    A model that simply repeats the last value it saw scores reasonably on most
+    error metrics and is useless. On a plot it cannot hide: the forecast is the
+    truth shifted one day to the right.
+  </div>
+</section>
+
+<!-- 26 -->
+<section data-menu-title="Improvement 1">
+  <h2>Improvement 1 &middot; A deeper network? Run it more than once</h2>
+  <pre><code class="language-python" data-trim>
+self.rnn = nn.RNN(input_size, hidden_size, num_layers=3, batch_first=True)
+  </code></pre>
+  <table class="smaller">
+    <tr><th>Seed</th><th class="num">Simple RNN, one layer</th><th class="num">Deep RNN, three layers</th></tr>
+    <tr><td>42</td><td class="num hit">49,073</td><td class="num fail">53,491</td></tr>
+    <tr><td>0</td><td class="num fail">43,360</td><td class="num hit">42,878</td></tr>
+    <tr><td>1</td><td class="num fail">88,517</td><td class="num hit">42,299</td></tr>
+    <tr><td>2</td><td class="num hit">42,027</td><td class="num fail">149,707</td></tr>
+  </table>
+  <p class="small">The seed fixes every random choice in training, starting with
+  the initial weights; only the seed changes between rows. Depth loses under two seeds and wins
+  under the other two, and two runs fail outright, worse than copying last
+  week.</p>
+  <p class="fix small">If two models differ by less than one model moves between
+  seeds, the comparison is undecided. Report it as undecided.</p>
+</section>
+
+<!-- 27 -->
+<section data-menu-title="Improvement 2">
+  <h2>Improvement 2 &middot; Tell it more about each day</h2>
+  <!-- data-weekdays -->
+  <p class="small">So far the network has read one number per day: that
+  day&rsquo;s rail riders. Two more things are known that evening:</p>
+  <ul class="small">
+    <li>that day&rsquo;s <strong>bus</strong> riders;</li>
+    <li><strong>what kind of day tomorrow is</strong>. The data gives every day a
+    letter: W for a weekday, A for a Saturday, U for a Sunday <em>or a public
+    holiday</em>. Tomorrow&rsquo;s letter is on the calendar long in advance.</li>
+  </ul>
+  <table class="smaller">
+    <tr><th>2016, riders in millions</th><th class="num">rail</th><th class="num">bus</th><th class="num">tomorrow A</th><th class="num">tomorrow U</th><th class="num">tomorrow W</th></tr>
+    <tr><td>Fri 1 Jan, a holiday</td><td class="num">0.32</td><td class="num">0.30</td><td class="num">1</td><td class="num">0</td><td class="num">0</td></tr>
+    <tr><td>Sat 2 Jan</td><td class="num">0.37</td><td class="num">0.45</td><td class="num">0</td><td class="num">1</td><td class="num">0</td></tr>
+    <tr><td>Sun 3 Jan</td><td class="num">0.29</td><td class="num">0.34</td><td class="num">0</td><td class="num">0</td><td class="num">1</td></tr>
+  </table>
+  <pre><code class="language-python" data-trim>
+mulvar = df[["rail", "bus"]] / 1e6                   # riders, in millions
+mulvar["next_day_type"] = df["day_type"].shift(-1)   # tomorrow's letter, on today's row
+mulvar = pd.get_dummies(mulvar, dtype=float)         # one 0/1 column per letter
+  </code></pre>
+  <p class="small">Five numbers per day instead of one, so the model changes by
+  one number: <code>input_size=5</code>.</p>
+  <!-- /data-weekdays -->
+</section>
+
+<!-- 28 -->
+<section data-menu-title="shift(-1): a leak?">
+  <h2>Wait &mdash; <code>shift(-1)</code> reads the future. Is that a leak?</h2>
+  <p class="lead">A forecast may use only what is known when it is made. This
+  feature reads the next day <em>on purpose</em>.</p>
+  <div class="panel panel-fix">
+    <span class="panel-title">The test that decides</span>
+    Is the value <strong>available when the forecast is made</strong>? The type
+    of the next day is on the calendar a year ahead: yes, so it is a legitimate
+    input. The next day&rsquo;s ridership is not: using it would be a leak.
+  </div>
+  <p class="small fail">No check on the code can answer this. It is a property
+  of the world: of what is known, and when.</p>
+</section>
+
+<!-- 29 -->
+<section data-menu-title="Multivariate result">
+  <h2>The result</h2>
+  <table class="smaller">
+    <tr><th>Forecast, the same 151 days</th><th class="num">MAE</th><th class="num">vs copying last week</th></tr>
+    <tr><td>Copy last week</td><td class="num">64,815</td><td class="num">&mdash;</td></tr>
+    <tr><td>Simple RNN, rail only</td><td class="num">49,073</td><td class="num">24% better</td></tr>
+    <tr><td>Simple RNN, five inputs</td><td class="num hit">40,046</td><td class="num">38% better</td></tr>
+  </table>
+  <p class="fix">Eighteen per cent off the rail-only error, for one changed
+  input.</p>
+  <p class="small">Most of it is the day type. The network no longer has to guess
+  from the last eight weeks that a holiday is coming &mdash; it cannot &mdash;
+  because we tell it. The rail-only model also moved with the seed, from 42,027
+  to 88,517; at 40,046 the five-input model beats every one of those runs.</p>
+</section>
+
+<!-- 30 -->
+<section data-menu-title="Why a gate helps">
+  <h2>Why a plain cell forgets, and what a gate changes</h2>
+  <p class="small">A plain cell recomputes its whole memory at every step,
+  through the same matrix: that repeated multiplication is what makes the gradient
+  vanish over a long window.</p>
+  <div class="panel panel-fix">
+    <span class="panel-title">A gated cell adds instead of multiplying</span>
+    It keeps a second memory, the <strong>cell state</strong>
+    $\mathbf{c}_t$, and updates it by addition:
+    $$\mathbf{c}_t = \mathbf{f}_t \odot \mathbf{c}_{t-1} + \mathbf{i}_t \odot \tilde{\mathbf{c}}_t$$
+    $\mathbf{f}_t$ and $\mathbf{i}_t$ are numbers between 0 and 1, computed by
+    the network at every step; $\odot$ multiplies entry by entry. When
+    $\mathbf{f}_t$ is near one, the old memory passes through almost unchanged
+    &mdash; and so does its gradient.
+  </div>
+</section>
+
+<!-- 31 -->
+<section data-menu-title="LSTM, gate by gate">
+  <h2>LSTM, gate by gate</h2>
+  <table class="smaller">
+    <tr><th>Gate</th><th>Computed with</th><th>What it decides</th></tr>
+    <tr><td>forget $\mathbf{f}_t$</td><td>$\sigma(\cdot)$, between 0 and 1</td><td>how much of the old cell state to keep</td></tr>
+    <tr><td>input $\mathbf{i}_t$</td><td>$\sigma(\cdot)$, between 0 and 1</td><td>how much of the new candidate to write</td></tr>
+    <tr><td>candidate $\tilde{\mathbf{c}}_t$</td><td>$\tanh(\cdot)$</td><td>what could be written</td></tr>
+    <tr><td>output $\mathbf{o}_t$</td><td>$\sigma(\cdot)$, between 0 and 1</td><td>how much of the cell state to show as $\mathbf{h}_t$</td></tr>
+  </table>
+  <p class="small">Each gate is a small dense layer on the same two inputs, the
+  day&rsquo;s value $\mathbf{x}_t$ and the previous memory $\mathbf{h}_{t-1}$, each
+  with its own weights. A sigmoid output is a soft switch, and the network
+  <em>learns when to open it</em>. Four of them: about four times the parameters
+  of a plain cell.</p>
+  <p class="small muted"><span class="scope scope-exam">examinable</span> What each
+  gate does, and why the cell-state update is additive.</p>
+  <a class="anim-link" href="../animations/lecture-16.html#lstm" target="_blank">Animation</a>
+</section>
+
+<!-- 32 -->
+<section data-menu-title="GRU">
+  <h2>GRU: the same idea, two gates</h2>
+  <ul class="tight small">
+    <li><strong>Update gate</strong> $\mathbf{z}_t$ &mdash; one gate doing the work
+        of LSTM&rsquo;s forget and input gates: what is kept is what is not
+        rewritten</li>
+    <li><strong>Reset gate</strong> $\mathbf{r}_t$ &mdash; how much of the
+        previous memory to use when forming the candidate</li>
+    <li>No separate cell state: $\mathbf{h}_t$ does both jobs</li>
+  </ul>
+  <div class="eqn-box compact">
+    $$\mathbf{h}_t = (1-\mathbf{z}_t)\odot\mathbf{h}_{t-1} + \mathbf{z}_t\odot\tilde{\mathbf{h}}_t$$
+  </div>
+  <p class="small">Still an addition, and still a path that passes the old memory
+  through when $\mathbf{z}_t$ is small, with about three quarters of the
+  LSTM&rsquo;s parameters.</p>
+  <div class="panel">
+    <span class="panel-title">Which to use</span>
+    On most problems they are close. Try both, scored on your own forward
+    split, rather than inheriting an opinion.
+  </div>
+</section>
+
+<!-- 33 -->
+<section data-menu-title="Gated result">
+  <h2>Both gated cells, measured</h2>
+  <table class="smaller">
+    <tr><th>Model, five inputs</th><th class="num">Forecast MAE</th><th class="num">Training MAE</th></tr>
+    <tr><td>Simple RNN</td><td class="num">40,046</td><td class="num">27,035</td></tr>
+    <tr><td>LSTM</td><td class="num">37,542</td><td class="num">24,540</td></tr>
+    <tr><td>GRU</td><td class="num hit">34,639</td><td class="num fail">20,356</td></tr>
+  </table>
+  <p class="small">The GRU forecasts best. The second column is a warning: it fits
+  the training days 25% better than the plain cell, but forecasts only 14% better.
+  <strong>That gap is overfitting</strong>, and it is the next thing to attack,
+  before reaching for a bigger cell.</p>
+  <p class="small muted">None of the three is a large model: a few thousand parameters each.</p>
+</section>
+
+<!-- 34 -->
+<section class="figslide" data-menu-title="◆ Every model">
+  <h2>Every model, on the same 151 days</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l20-ladder.svg"
+         alt="Horizontal bars of forecast mean absolute error on the same 151 days: copying last week at about 64,800, the linear model at 49,300, the simple RNN at 49,100, the deep RNN at 53,500, the multivariate RNN at 40,000, the LSTM at 37,500 and the GRU best at 34,600.">
+  </figure>
+  <p class="takeaway">From 64,815 for copying last week to 34,639 for the GRU with
+  five inputs: <strong>47%</strong> better than doing nothing, every bar a forecast
+  of the same days. &ldquo;Multivariate&rdquo; means the five inputs; the linear
+  bar is the one trained the network&rsquo;s way.</p>
+</section>
+
+<!-- 35 -->
+<section data-menu-title="Is it good">
+  <h2>Is 34,639 good?</h2>
+  <p class="small">It is <strong>47%</strong> better than what a transit
+  authority could run with no data scientist at all. Measured as a share of each
+  day, its typical miss is 10.4%, against 16.5% for copying last week on the
+  same 151 days.</p>
+  <div class="panel panel-fix">
+    <span class="panel-title">What a defensible report says</span>
+    &ldquo;Forecasting the five months after the training cut, without ever
+    seeing them, the model&rsquo;s mean absolute error is 34,639 boardings a day,
+    against 64,815 for copying the same day of the previous week, on the same
+    days.&rdquo;
+  </div>
+  <p class="small muted">The sentence carries the protocol, the baseline and the
+  days. The number alone carries none of them.</p>
+</section>
+
+<!-- 36 -->
+<section data-menu-title="Fourteen days ahead">
+  <h2>One more question: fourteen days ahead</h2>
+  <p>The operations team also plans two weeks out. Two ways to get there, with
+  the GRU and its five inputs:</p>
+  <div class="cols">
+    <div>
+      <p class="small"><strong>Feed the forecast back</strong></p>
+      <p class="smaller">Forecast day $t{+}1$, append it to the window as though
+      it had happened, forecast $t{+}2$, and so on. Each step builds on the last
+      step&rsquo;s error, so errors pile up.</p>
+    </div>
+    <div>
+      <p class="small"><strong>Forecast all fourteen at once</strong></p>
+      <p class="smaller">Give the output layer fourteen units and make the label
+      the next fourteen days. One model, nothing fed back. This is the one we
+      use.</p>
+    </div>
+  </div>
+  <pre><code class="language-python" data-trim>
+target = self.series[end : end + 14, 0]     # 14 values, not 1
+model = GruModel(input_size=5, hidden_size=32, output_size=14)
+  </code></pre>
+</section>
+
+<!-- 37 -->
+<section class="figslide" data-menu-title="◆ Horizon">
+  <h2>How far ahead can it see?</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l20-horizon.svg"
+         alt="Mean absolute error against forecast horizon from one to fourteen days for a GRU on a 56-day window, with a dashed line for copying the same day of the week; the GRU rises from about 36,000 at one day to the high forties by fourteen days, and the baseline stays well above it throughout.">
+  </figure>
+  <p class="takeaway">The error grows with the distance: <strong>35,997</strong>
+  one day ahead, <strong>46,586</strong> fourteen days ahead &mdash; and below
+  copying the same day of the week (dashed) at every distance.</p>
+</section>
+
+<!-- 38 -->
+<section data-menu-title="Regime change">
+  <h2>When the world changes: March 2020</h2>
+  <p class="small">Fit the linear model on everything up to the end of 2019, then
+  forecast the four months from March 2020.</p>
+  <table class="smaller">
+    <tr><th>The same 122 days</th><th class="num">MAE</th></tr>
+    <tr><td>Linear model, fitted to the end of 2019</td><td class="num fail">84,380</td></tr>
+    <tr><td>Copy last week</td><td class="num hit">36,282</td></tr>
+    <tr><td>For scale: the average day in that period</td><td class="num">141,404</td></tr>
+  </table>
+  <div class="panel panel-when">
+    <span class="panel-title">Failure condition &mdash; a world the training days never contained</span>
+    The model is 2.3 times worse than doing nothing. It is not a leak and not a
+    bug: nothing in the years before could teach it a lockdown. Copying last week
+    adapts within a week of the collapse; a model fitted on the old world does
+    not.
+  </div>
+  <p class="fix small">So a deployed forecaster is watched every day against
+  copying last week. When its advantage disappears, something has changed in the
+  world.</p>
+</section>
+
+<!-- 39 -->
+<section data-menu-title="Temporal checklist">
+  <h2>Before trusting a forecast &mdash; keep this</h2>
+  <ul class="tight small">
+    <li>Is the split by <strong>date</strong>, with every scored day after every
+        training day?</li>
+    <li>Is every input available at the moment the forecast is made? Name the
+        moment</li>
+    <li>Was any statistic &mdash; a mean, a scale &mdash; computed on the whole
+        series before the split?</li>
+    <li>Does any training window reach into the scored days?</li>
+    <li>Is the baseline scored on <em>exactly the same days</em> as the model?</li>
+    <li>Was the comparison run under more than one seed?</li>
+  </ul>
+</section>
+
+<!-- 40 -->
+<section data-menu-title="A recipe">
+  <h2>A recipe for a forecasting model</h2>
+  <ol class="tight small">
+    <li>Plot the series. Its cycles and its trend are usually visible, and cost
+        nothing to find</li>
+    <li>Score the forecasts that need no model: the day before, the same day last
+        week. <strong>These are the numbers to beat</strong></li>
+    <li>Fix how you will score before fitting anything: fit on the past, forecast
+        the future, at the distance the user needs, in the user&rsquo;s units</li>
+    <li>Fit a linear model on the lags. It is cheap, and often close</li>
+    <li>Only then a recurrent network, scored the same way, under several seeds</li>
+    <li>Report every model beside the baseline, on the same days</li>
+  </ol>
+  <p class="small fail">Steps 2 and 3 come before step 4 for one reason: once you
+  have a number, you will not choose the scoring that makes it look worse.</p>
+</section>
+
+<!-- 41 -->
+<section class="notebook-slide" data-menu-title="★ The notebook">
+  <h2>The notebook for this lecture</h2>
+  <p class="colab-line">
+    <a class="colab-btn" target="_blank"
+       href="https://colab.research.google.com/github/fabsilvestri/AIML-Course/blob/main/notebooks/lecture-16.ipynb">Open Lecture 16 in Colab</a>
+  </p>
+  <ul class="tight small">
+    <li><strong>Runs on free CPU.</strong> The series is short and the networks
+        are small</li>
+    <li>The series, the forecasts that need no model, and the linear model scored
+        forward</li>
+    <li>The recurrent network written and trained line by line; the five-input
+        frame and its <code>shift(-1)</code></li>
+    <li>Every model on the same 151 days, the four seeds, fourteen days ahead, and
+        March 2020</li>
+  </ul>
+  <div class="panel">
+    <span class="panel-title">What to change</span>
+    Change the seed in the setup cell to one the lecture did not show and run the
+    comparison again. Watch the simple and the deep RNN: if their order flips, you
+    have seen for yourself why one run decides nothing.
+  </div>
+</section>
+
+<!-- 42 -->
+<section data-menu-title="Design · The task">
+  <p class="kicker">Design exercise &middot; in the manner of an ML system-design interview</p>
+  <h2>The task: an energy retailer&rsquo;s next-day demand forecast, which decides what it buys</h2>
+  <div class="panel">
+    <span class="panel-title">The brief</span>
+    An energy retailer sells electricity to households, and buys what it will
+    deliver on the wholesale market the day before. For each hour of the next
+    day, the purchasing desk orders what the model forecasts its customers will
+    use. Buy too little, and the shortfall is bought at the expensive balancing
+    price; buy too much, and the surplus is sold at a loss.
+  </div>
+  <ul class="tight small">
+    <li><strong>Given:</strong> years of hourly meter readings summed over the
+        customers; archived weather forecasts; the holiday calendar</li>
+    <li><strong>Scale:</strong> tens of thousands of hourly rows per customer
+        group, a few groups; one order a day</li>
+    <li><strong>Who uses the output:</strong> the purchasing desk, the risk team,
+        and finance, which pays the imbalance bill</li>
+  </ul>
+  <p class="small fix">Nine steps follow, each with the mistake a first attempt
+  makes and what to do instead. The model at the centre is today&rsquo;s: a gated
+  recurrent network on windows of the series.</p>
+</section>
+
+<!-- 43 -->
+<section data-menu-title="Design · 1 Frame it">
+  <h2>Step 1 &mdash; Frame it: how far ahead, which metric, what an error costs</h2>
+  <ul class="tight small">
+    <li>How far ahead is set by the market: every hour of the next day, ordered
+        before the auction closes &mdash; a day ahead, not one hour ahead</li>
+    <li>The metric is the mean absolute error in the units the desk buys, beside
+        the no-model forecasts on <em>the same hours</em>; the training loss may be
+        Huber, the reported metric is not</li>
+    <li>An error does not cost the same in both directions &mdash; the balancing
+        price on a shortfall, a loss on a surplus &mdash; and finance should say by
+        how much before the loss is chosen</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    The first number reported is the one-hour-ahead error, because that is what
+    the training loop produces, and it looks excellent: the next hour is nearly
+    the last hour. The desk buys a whole day ahead. Decide how the model will be
+    scored before fitting anything, and score every model at the distance the
+    order needs.
+  </div>
+</section>
+
+<!-- 44 -->
+<section data-menu-title="Design · 2 The baselines">
+  <h2>Step 2 &mdash; The numbers to beat, before any network</h2>
+  <ul class="tight small">
+    <li>Plot the series: a daily cycle, a weekly one, a yearly one, and holidays
+        that look like weekends</li>
+    <li>Score the forecasts that need no model: the same hour the day before, the
+        same hour a week before. Demand repeats, so copying last week is hard to
+        beat &mdash; and it is what the desk orders on today</li>
+    <li>Then a linear model on past hours. It contains the weekly copy as one of
+        its settings, and beats it modestly and cheaply</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    Reporting the network against the average demand, or against nothing. The
+    weekly copy is the bar, on the same hours as the model, and a network that
+    beats it by less than it moves between seeds has not beaten it. The baselines
+    come first for a reason: once you have a number, you will not choose the
+    scoring that makes it look worse.
+  </div>
+</section>
+
+<!-- 45 -->
+<section data-menu-title="Design · 3 Split by time">
+  <h2>Step 3 &mdash; Split by date, windows inside the split, scale on the training period</h2>
+  <ul class="tight small">
+    <li>Training up to a date, validation after it, test after that: every scored
+        hour later than every training hour</li>
+    <li>Each example is a window of recent hours, labelled with the next
+        day&rsquo;s hours, and lies entirely on one side of the split date</li>
+    <li>Divide demand by a scale computed on the training period, and report the
+        error back in the market&rsquo;s units</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall &mdash; the oldest leak, and the one only windows have</span>
+    A scale computed on the whole series, because the series looks like one
+    object; and training windows whose labels lie past the split date, which put
+    scored days into training. The release promises an accuracy the desk never
+    sees. Compute every statistic on the training period, and drop every window
+    that crosses the split.
+  </div>
+</section>
+
+<!-- 46 -->
+<section data-menu-title="Design · 4 Inputs">
+  <h2>Step 4 &mdash; Inputs: the history, and what is known in advance</h2>
+  <ul class="tight small">
+    <li>The window of recent demand, one series per customer group, as the
+        recurrent input</li>
+    <li>What the calendar already says about the day being forecast &mdash; its
+        type, holiday or not &mdash; as extra columns: a legitimate look ahead,
+        because it is public a year early</li>
+    <li>The weather forecast for that day &mdash; temperature drives heating and
+        cooling &mdash; as the <em>forecast issued that afternoon</em>, from the
+        archive, not the weather later observed</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    Training on the temperature actually observed on the forecast day. The join
+    is one line, and the model learns to rely on a number the desk will never have
+    when it orders: the error falls offline and not in service, and finance pays
+    the difference. Ask whether each value is available when the order is placed,
+    and train on the archived forecasts, their errors included.
+  </div>
+</section>
+
+<!-- 47 -->
+<section data-menu-title="Design · 5 The model">
+  <h2>Step 5 &mdash; The model: a gated cell, and every hour of the next day at once</h2>
+  <ul class="tight small">
+    <li>A GRU over the window, with demand, day type and forecast temperature at
+        each step, and a dense output layer with one unit per hour of the next
+        day</li>
+    <li>Huber loss, so a few extreme days do not own the gradient; the reported
+        metric stays the absolute error</li>
+    <li>The same training loop as every network in this course; a few thousand
+        parameters; the settings chosen on the validation period</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    Forecasting the day one hour at a time, feeding each forecast back as though
+    it had happened. The model was trained only on real history, meets its own
+    mistakes for the first time in service, and they pile up across the day: the
+    evening peak is forecast from a morning the model invented. Forecast the whole
+    day at once, and score it a day ahead.
+  </div>
+</section>
+
+<!-- 48 -->
+<section data-menu-title="Design · 6 Gradients">
+  <h2>Step 6 &mdash; What breaks over a long window: the gradient</h2>
+  <ul class="tight small">
+    <li>A week of hourly steps unrolls into a network a few hundred layers deep
+        with <em>one</em> matrix shared by all of them: the gradient is multiplied
+        by it at every step, and vanishes or explodes</li>
+    <li>The gated cell is the answer built into the architecture: a memory updated
+        by addition</li>
+    <li>Watch the size of the gradient each epoch, beside both losses</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    A training loss that sits flat for many epochs, or jumps to an enormous value
+    and stays, read as &ldquo;needs more epochs&rdquo; or &ldquo;needs a smaller
+    network&rdquo; while the release slips. Look at the gradient first. Cap its
+    size when it blows up &mdash; gradient clipping &mdash; and if a plain cell
+    still forgets, change the cell, not the learning rate.
+  </div>
+</section>
+
+<!-- 49 -->
+<section data-menu-title="Design · 7 Seeds and plots">
+  <h2>Step 7 &mdash; Read the result honestly: seeds, the baseline, and a picture</h2>
+  <ul class="tight small">
+    <li>Every model on the same later days, under several seeds, beside the weekly
+        copy: report every model with how much it moves, never only the best
+        run</li>
+    <li>A gap between training error and forecast error is overfitting, and it is
+        the thing to attack before a bigger cell</li>
+    <li>Plot a held-out week, forecast against truth. A model that repeats the
+        previous day shifted by an hour scores well on almost any metric and is
+        worthless; on the plot it is obvious</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    A deeper network beats the shallow one on the first run, and that goes into
+    the release note. Change only the seed and the order flips: the difference at
+    one seed is smaller than either model&rsquo;s swing across seeds. A ranking
+    that rests on one run is not a finding: report it as undecided, and spend the
+    compute on seeds before depth.
+  </div>
+</section>
+
+<!-- 50 -->
+<section data-menu-title="Design · 8 Regime change">
+  <h2>Step 8 &mdash; In service: a trial run first, then the day the world changes</h2>
+  <ul class="tight small">
+    <li>A trial run first: the model forecasts beside the desk&rsquo;s old method
+        on the same hours, without placing orders, and only then starts ordering.
+        The truth arrives with the next day&rsquo;s meter data, so its advantage
+        over the weekly copy is a number updated daily</li>
+    <li>Refit regularly on the most recent years; someone on the data team is on
+        call for the day the advantage vanishes</li>
+    <li>A price rise that sends customers to a rival, a tariff that moves use to
+        cheap hours, rooftop solar, a lockdown: none is in the training days</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Pitfall</span>
+    The model keeps forecasting the old customer base and is worse than copying
+    last week within a week of the change &mdash; the copy adapts, the model does
+    not, and finance reads it in the imbalance bill. Watch the advantage over the
+    copy every day; when it vanishes, fall back to the copy, call the person on
+    duty, and refit on the new situation.
+  </div>
+</section>
+
+<!-- 51 -->
+<section data-menu-title="Design · 9 The pitfalls">
+  <h2>Step 9 &mdash; Ship it: the pipeline, and the pitfalls in one table</h2>
+  <p class="smaller">Meter readings &rarr; plot, weekly copy, linear model
+  &rarr; scored a day ahead &rarr; split by date, scale from training &rarr;
+  history, day type, archived weather forecasts &rarr; a GRU, all hours at once
+  &rarr; several seeds, a plot &rarr; trial run &rarr; watched daily, refit.</p>
+  <table class="smaller">
+    <tr><th>Pitfall</th><th>Address it by</th></tr>
+    <tr><td>Scored one hour ahead</td><td>scoring fixed at the market&rsquo;s distance, a day ahead</td></tr>
+    <tr><td>No baseline, or the average</td><td>the weekly copy and a linear model, same hours</td></tr>
+    <tr><td>Scale from all of it; windows across the split</td><td>training-period statistics; those windows dropped</td></tr>
+    <tr><td>Observed weather at training time</td><td>the archived forecast the model will have in service</td></tr>
+    <tr><td>Hour-by-hour forecasts fed back</td><td>the whole day forecast at once, scored a day ahead</td></tr>
+    <tr><td>Gradients vanish or explode over the window</td><td>a gated cell; the gradient watched and capped</td></tr>
+    <tr><td>One seed; a shifted copy that scores well</td><td>several seeds; a plot against the truth</td></tr>
+    <tr><td>A world the training never saw</td><td>advantage over the copy watched daily; refit</td></tr>
+  </table>
+</section>
+
+<!-- 52 -->
+<section data-menu-title="Summary">
+  <h2>What we did</h2>
+  <ol class="tight small">
+    <li>Treated a time series as ordered data whose future is unknown when the
+        forecast is made, and set the number to beat before any model: copying
+        last week, 55,399</li>
+    <li>Turned the series into a table of 56-day windows and fitted a linear model
+        on the lags, scored forward as it will be used: 12.9% better than
+        copying last week on the same 151 days</li>
+    <li>Built a recurrent network: one cell that reads the window a day at a time
+        and carries a memory, trained by backpropagation through time</li>
+    <li>Saw why a plain cell forgets: the gradient is multiplied by the same
+        matrix at every step</li>
+    <li>Ran a deeper network under four seeds and watched the ranking flip: one
+        run decides nothing</li>
+    <li>Added the bus series and the next day&rsquo;s type, legitimately, and
+        gained more than depth did</li>
+    <li>Met LSTM and GRU: a memory updated by addition, so the gradient passes
+        through</li>
+    <li>Watched March 2020 break a model fitted on the years before, and the
+        weekly copy recover</li>
+    <li>Designed an energy retailer&rsquo;s next-day demand forecast in nine
+        steps: scored a day ahead, the weekly copy as the bar, a split by date,
+        inputs known at order time, a gated cell forecasting the whole day,
+        seeds and a plot, a trial run, and the day the customers change</li>
+  </ol>
+</section>
+
+<!-- BEGIN EXERCISES -->
+<section class="divider" data-menu-title="◆ Exercises · Lecture 16">
+  <p class="kicker">Not presented &mdash; for afterwards</p>
+  <h1>Exercises<br>Lecture 16</h1>
+  <p class="clock">five, in the style of the written paper</p>
+</section>
+
+<section data-menu-title="Exercises · 16">
+  <h2>Exercises &mdash; Lecture 16</h2>
+  <ul class="ex-list">
+    <li>A recurrent cell is drawn as one box whose output arrow loops back into it. Explain why backpropagation cannot be run on that drawing, and what is done instead. <span class="ex-marks">[4]</span></li>
+    <li>A one-layer RNN beats a three-layer RNN on test and on train. Re-run with only the seed changed, the same code reverses the order on both. State what the ranking rested on, and what would settle it. <span class="ex-marks">[4]</span></li>
+    <li>Gates were introduced after a plain recurrent cell failed over long windows. State the mechanism, in terms of what happens to the same matrix over 56 steps. <span class="ex-marks">[4]</span></li>
+  </ul>
+  <p class="ex-note">Solutions on Lecture 17&rsquo;s deck.</p>
+</section>
+
+<section data-menu-title="Exercises · 16 (2)">
+  <h2>Exercises &mdash; Lecture 16 (continued)</h2>
+  <ul class="ex-list" style="counter-reset: ex 3">
+    <li>A colleague builds the multivariate forecaster with <code>day_type.shift(-1)</code> as a feature and objects that it reads the future. State whether it is a leak, and the one question that settles it. <span class="ex-marks">[5]</span></li>
+    <li>Report the training MAE beside the test MAE. Name the two failures the pair distinguishes, and say why the test column alone cannot. <span class="ex-marks">[4]</span></li>
+  </ul>
+  <p class="ex-note">Solutions on Lecture 17&rsquo;s deck.</p>
+</section>
+
+<section class="divider" data-menu-title="◇ Solutions · Lecture 15">
+  <p class="kicker">The five set at the end of Lecture 15</p>
+  <h1>Solutions<br>Lecture 15</h1>
+  <p class="clock">not part of this lecture</p>
+</section>
+
+<section data-menu-title="Solutions · 15">
+  <h2>Solutions &mdash; Lecture 15</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>1.</strong> A crop-disease classifier is fine-tuned on a few field photos per disease, with random hue shifts among its&hellip;</p>
+      <p class="lead"><span class="fix">Yellow against green is the symptom: shifting the hue can turn a chlorotic leaf into a healthy-looking one and keep the &ldquo;diseased&rdquo; label. An augmentation is a claim that the label does not change; make it only where an agronomist would agree.</span></p>
+      <ul class="tight smaller">
+        <li>Flips, rotations, crops and mild brightness changes keep the label; a change to the colour that defines the class does not</li>
+        <li>Augmentation belongs on the training loader only</li>
+      </ul>
+    </div>
+    <div>
+      <p class="smaller"><strong>2.</strong> A network trained and tested on a large public set of leaves photographed one at a time on a lab table&hellip;</p>
+      <p class="lead"><span class="fix">The test set shares the lab&rsquo;s background, light and sessions, so a shortcut the network learned from them scores as well as the symptom would. Test on field photos split by farm and season; paste leaves onto other backgrounds; check what the network attends to.</span></p>
+      <ul class="tight smaller">
+        <li>A network takes whatever separates the classes most cheaply</li>
+        <li>A test set that shares a shortcut cannot detect it</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section data-menu-title="Solutions · 15 (2)">
+  <h2>Solutions &mdash; Lecture 15 (2)</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>3.</strong> Solution A finds the leaf by thresholding green pixels, then measures colour, spots and texture on that mask.&hellip;</p>
+      <p class="lead"><span class="fix">The segmentation: other leaves, soil and dead brown tissue fall on the wrong side of the threshold. Every feature is measured on the mask, so the classifier receives wrong numbers with no sign they are wrong. Fix the capture (one leaf against a plain background, a quality check) or find the leaf with a learned detector.</span></p>
+      <ul class="tight smaller">
+        <li>The user interface is part of the feature engineering</li>
+        <li>Solution B keeps this step, done by a detector instead of a threshold</li>
+      </ul>
+    </div>
+    <div>
+      <p class="smaller"><strong>4.</strong> Two cooperatives want the same diagnosis app. One photographs leaves at a fixed station with the same light&hellip;</p>
+      <p class="lead"><span class="fix">The station: hand-made features. Segmentation is reliable under fixed capture, and few labels favour few numbers to fit. The field: a pretrained network fine-tuned on the field photos, which learns cues nobody named and copes with clutter it was trained on.</span></p>
+      <ul class="tight smaller">
+        <li>The choice depends on how controlled the capture is and how many field labels exist, not on which method is newer</li>
+        <li>In both, the other method is the baseline to beat</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section data-menu-title="Solutions · 15 (3)">
+  <h2>Solutions &mdash; Lecture 15 (3)</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>5.</strong> The diagnosis app ends in a softmax over the diseases of the selected crop. Say why it must be able to&hellip;</p>
+      <p class="lead"><span class="fix">A softmax always names a disease, even for a blurred photo or a fruit, and a confident wrong diagnosis sends a farmer to spray the wrong product. Below a threshold the photo goes to an agronomist; the threshold is chosen with the agronomists from accuracy against coverage on field photos.</span></p>
+      <ul class="tight smaller">
+        <li>Abstention is part of the output, not a failure of it</li>
+        <li>The probabilities must be calibrated before a threshold on them means anything</li>
+      </ul>
+    </div>
+  </div>
+</section>
+<!-- END EXERCISES -->
+
+<!-- 60 -->
+<section class="divider" data-menu-title="Next">
+  <p class="kicker">Lecture 17 &middot; G&eacute;ron Ch. 14</p>
+  <h1>Text</h1>
+  <p class="small">
+    Reviews as data, and two bag-of-words baselines to beat<br>
+    Softmax and cross-entropy, and why their gradient is $\mathbf{p} - \mathbf{y}$<br>
+    Subword tokens, embeddings and a recurrent classifier &mdash; then the same
+    model with pretrained embeddings swapped in
+  </p>
+  <p class="clock">Run the Lecture 16 notebook first</p>
+</section>
+</div>
+</div>
+
+<div class="deck-footer">
+  Applications of Machine Learning
+  <span class="sep">&middot;</span> Lecture 16
+  <span class="sep">&middot;</span> Recurrent networks
+</div>
+
+<script src="../assets/js/print-mode.js"></script>
+<script src="../lib/reveal.js/dist/reveal.js"></script>
+<script src="../lib/reveal.js/plugin/notes/notes.js"></script>
+<script src="../lib/reveal.js/plugin/highlight/highlight.js"></script>
+<script src="../lib/reveal.js/plugin/math/math.js"></script>
+<script src="../lib/reveal.js/plugin/search/search.js"></script>
+<script src="../lib/reveal.js/plugin/zoom/zoom.js"></script>
+<script src="../lib/reveal-menu/menu.js"></script>
+<script src="../lib/reveal-chalkboard/plugin.js"></script>
+
+<script>
+Reveal.initialize({
+  // Flush-left, fixed-top. Centring both axes swung the h2 baseline
+  // 16px-241px across the deck, and made overflow invisible.
+  center: false,
+  hash: true,
+  slideNumber: 'c/t',
+  history: false,
+  transition: 'slide',
+  transitionSpeed: 'fast',
+  width: 1280,
+  height: 720,
+  margin: 0.055,
+  minScale: 0.2,
+  maxScale: 2.0,
+  pdfSeparateFragments: false,
+
+  katex: {
+    local: '../lib/katex',
+    delimiters: [
+      { left: '$$',  right: '$$',  display: true  },
+      { left: '$',   right: '$',   display: false },
+      { left: '\\(', right: '\\)', display: false },
+      { left: '\\[', right: '\\]', display: true  }
+    ],
+    ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
+  },
+
+  menu: {
+    side: 'left',
+    numbers: true,
+    titleSelector: 'h1, h2, h3',
+    useTextContentForMissingTitles: false,
+    hideMissingTitles: false,
+    markers: true,
+    custom: false,
+    themes: false,
+    transitions: false,
+    openButton: true,
+    openSlideNumber: true,
+    keyboard: true
+  },
+
+  chalkboard: {
+    boardmarkerWidth: 3,
+    chalkWidth: 5,
+    chalkEffect: 0.4,
+    toggleChalkboardButton: { left: '78px', bottom: '30px', top: 'auto', right: 'auto' },
+    toggleNotesButton:      { left: '30px', bottom: '30px', top: 'auto', right: 'auto' }
+  },
+
+  customcontrols: { controls: [] },
+
+  plugins: [
+    RevealNotes,
+    RevealHighlight,
+    RevealMath.KaTeX,
+    RevealSearch,
+    RevealZoom,
+    RevealMenu,
+    RevealChalkboard
+  ]
+}).then(() => {
+  // Suppress the footer on full-bleed slides, where it is unreadable.
+  const footer = document.querySelector('.deck-footer');
+  const syncFooter = () => {
+    const s = Reveal.getCurrentSlide();
+    if (!s || !footer) return;
+    footer.classList.toggle('is-hidden',
+      s.classList.contains('divider') || s.classList.contains('title-slide'));
+  };
+  Reveal.on('slidechanged', syncFooter);
+  syncFooter();
+});
+</script>
+
+</body>
+</html>

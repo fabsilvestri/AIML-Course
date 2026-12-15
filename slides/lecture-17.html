@@ -1,0 +1,1195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <link rel="icon" href="../assets/img/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="../assets/img/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="../assets/img/favicon-180.png">
+  <meta name="theme-color" content="#0b3d62">
+<title>Lecture 17 — Text</title>
+
+<link rel="stylesheet" href="../lib/reveal.js/dist/reset.css">
+<link rel="stylesheet" href="../lib/reveal.js/dist/reveal.css">
+<link rel="stylesheet" href="../lib/reveal.js/dist/theme/white.css" id="theme">
+<link rel="stylesheet" href="../lib/reveal.js/plugin/highlight/monokai.css">
+<link rel="stylesheet" href="../lib/reveal-menu/menu.css">
+<link rel="stylesheet" href="../lib/reveal-chalkboard/style.css">
+<link rel="stylesheet" href="../assets/css/custom.css">
+  <link rel="stylesheet" href="../assets/css/print.css" media="print">
+</head>
+<body>
+
+<div class="reveal eqn-centre">
+<div class="slides">
+
+<!-- 1 -->
+<section class="title-slide" data-menu-title="Title">
+  <h1>Text</h1>
+  <p class="subtitle">IMDb</p>
+  <p><span class="badge badge-lec">Lecture 17</span>
+     <span class="badge badge-ch">G&eacute;ron Ch. 14</span></p>
+  <p class="meta">
+    Applications of Machine Learning<br>
+    BSc Mathematics of Artificial Intelligence &middot; Third year
+  </p>
+</section>
+
+<!-- 2 -->
+<section data-menu-title="Where we are">
+  <h2>Where we are</h2>
+  <p class="small">Last lecture, recurrent networks on an ordered series. What
+  carries over:</p>
+  <table>
+    <tr><th>What we found</th><th>Why it matters today</th></tr>
+    <tr><td>A recurrent layer reads a sequence step by step and returns one
+        fixed-size state</td><td class="small">today the sequence is a review,
+        and that state is what we classify</td></tr>
+    <tr><td>Gated cells keep a long sequence trainable; on the ridership
+        forecast the GRU beat the plain cell and the LSTM</td><td class="small">today&rsquo;s
+        classifier is a GRU</td></tr>
+    <tr><td>A ranking that rested on one seed flipped when only the seed
+        changed</td><td class="small">every comparison today is
+        one seed, and we say what that can settle</td></tr>
+    <tr><td>Every model was read against a baseline that needs no learning, on
+        the same rows</td><td class="small">today&rsquo;s anchor is a bag of
+        words, measured first</td></tr>
+  </table>
+  <p class="small">New today: the input is <strong>free text</strong> &mdash;
+  variable length, discrete, and with no natural numeric encoding at all.</p>
+</section>
+
+<!-- 3 -->
+<section data-menu-title="Today">
+  <h2>Today</h2>
+  <ol>
+    <li>The brief, the corpus, and the anchors a bag of words already gives
+        you</li>
+    <li><strong>The mathematics</strong> &mdash; softmax, cross-entropy, and the
+        gradient a classifier actually trains on</li>
+    <li><strong>The method</strong> &mdash; subword tokenisation, trainable
+        embeddings, and a recurrent classifier</li>
+    <li><strong>word2vec</strong> &mdash; an embedding table learned from text
+        with no labels: what it is, how it is trained, and what it gives</li>
+    <li>Google&rsquo;s pretrained word2vec in the same classifier: change
+        one table and measure what moves, then let it read the whole
+        review</li>
+  </ol>
+  <p class="colab-line">
+    <a class="colab-btn" target="_blank"
+       href="https://colab.research.google.com/github/fabsilvestri/AIML-Course/blob/main/notebooks/lecture-17.ipynb">Open Lecture 17 in Colab</a>
+  </p>
+</section>
+
+<!-- 4 -->
+<section data-menu-title="The stakeholder">
+  <h2>The stakeholder</h2>
+  <p class="lead">A streaming service&rsquo;s customer-feedback desk.</p>
+  <p>Every title carries free-text reviews. Nobody reads them. The desk wants,
+  for each new review, a single label &mdash; <em>satisfied</em> or
+  <em>not</em> &mdash; so that the unhappy ones can be routed to a human within
+  the hour.</p>
+  <ul class="tight small">
+    <li>No star rating is available at the point where they need the decision</li>
+    <li>The volume is far past what a person can triage</li>
+    <li>They are prepared to accept mistakes; they are not prepared to accept
+        silence</li>
+  </ul>
+</section>
+
+<!-- 5 -->
+<section data-menu-title="What they asked for">
+  <h2>What they actually asked for</h2>
+  <table>
+    <tr><th>Their words</th><th>What that specifies</th></tr>
+    <tr><td>&ldquo;tell us if it is a complaint&rdquo;</td><td>binary classification</td></tr>
+    <tr><td>&ldquo;from the text alone&rdquo;</td><td>one variable-length string in, one label out</td></tr>
+    <tr><td>&ldquo;within the hour&rdquo;</td><td>inference cost matters; training cost does not</td></tr>
+    <tr><td>&ldquo;we will read the ones you flag&rdquo;</td><td>the errors are absorbed by a human</td></tr>
+  </table>
+  <p class="small">Four sentences, and every one of them is a design decision
+  you would otherwise have made silently.</p>
+</section>
+
+<!-- 6 -->
+<section data-menu-title="Free text">
+  <h2>Free text has no columns</h2>
+  <p>Everything in Chapters 1&ndash;13 arrived as a table: a fixed set of
+  features, in a fixed order, each a number or a category.</p>
+  <div class="panel panel-fail">
+    <span class="panel-title">A review is none of those</span>
+    Variable length. No fixed positions. A vocabulary that is open &mdash; the
+    next review can contain a word that has never been written before.
+  </div>
+  <p class="small">So before any model, there is a question no previous
+  application had to answer: <strong>what is the unit?</strong></p>
+</section>
+
+<!-- 7 -->
+<section data-menu-title="The corpus">
+  <h2>The corpus</h2>
+  <p>The Large Movie Review Dataset &mdash; the corpus the book uses for
+  sentiment. Fetched from Stanford directly, about 80&nbsp;MB.</p>
+  <pre><code class="language-python" data-trim>
+URL = "https://ai.stanford.edu/~amaas/data/sentiment/aclImdb_v1.tar.gz"
+
+def load_imdb():
+    if not DATA.is_dir():
+        urllib.request.urlretrieve(URL, tarball)
+        with tarfile.open(tarball) as t:
+            t.extractall(path=CACHE, filter="data")
+    ...
+  </code></pre>
+  <p class="small">A function, not a manual download &mdash; so a cold kernel
+  can rebuild it. The split into train and test ships with the corpus, so every
+  course in the world reports on the same reviews.</p>
+</section>
+
+<!-- 8 -->
+<section class="figslide" data-menu-title="◆ How long is a review">
+  <h2>How long is a review?</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l21-lengths.svg"
+         alt="Histogram of review length in words, heavily right-skewed with a mode near one hundred words and a long tail, with a dashed vertical line at the 192-token cut, beyond which 44% of reviews run on.">
+  </figure>
+  <p class="takeaway">A long tail. Wherever you cut, you cut something &mdash;
+  so the cut is a decision to make on purpose and record.</p>
+  <p class="small muted">Cutting at 192 truncates 43.8% of the training reviews
+  and keeps 66.7% of all their words.</p>
+</section>
+
+<!-- 9 -->
+<section data-menu-title="What the model must do">
+  <h2>What the model has to produce</h2>
+  <div class="eqn-box">
+    $$\text{string} \;\longrightarrow\; \mathbb{R}^2$$
+  </div>
+  <p>Two numbers per review: one score per class. Everything between the string
+  and those two numbers is what we build today.</p>
+  <ul class="tight small">
+    <li>A <strong>tokenizer</strong>, turning a string into a sequence of integers</li>
+    <li>An <strong>embedding</strong>, turning each integer into a vector</li>
+    <li>A <strong>recurrent layer</strong>, turning the sequence into one vector</li>
+    <li>A <strong>linear head</strong>, turning that vector into two numbers</li>
+  </ul>
+  <p class="small muted">Only the first two are new. The last two are Lectures 8
+  and 16 unchanged.</p>
+</section>
+
+<!-- 10 -->
+<section data-menu-title="Which metric">
+  <h2>Which metric?</h2>
+  <p>From Lecture 3: <em>count the classes before choosing a metric.</em> We
+  counted. They are 50.0% to
+  50.0%.</p>
+  <div class="panel panel-fix">
+    <span class="panel-title">So accuracy is defensible here</span>
+    Under a 50/50 base rate, the degenerate classifier scores 50% and has
+    nowhere to hide. That is the condition Lecture 3 said accuracy needs, and
+    this corpus satisfies it.
+  </div>
+  <p class="small">It is defensible <em>on this corpus</em>. Real feedback is
+  not balanced, and the first slide of the next application you build should ask
+  the question again.</p>
+</section>
+
+<!-- 11 -->
+<section data-menu-title="Bag of words">
+  <h2>Bag of words, precisely</h2>
+  <p>One column per term in the vocabulary; one row per review; the entry is how
+  often the term occurs, weighted down if the term is common everywhere.</p>
+  <div class="eqn-box">
+    $$\text{tf-idf}(t, d) \;=\; \underbrace{\text{count}(t, d)}_{\text{term frequency}}
+      \times \underbrace{\log\frac{N}{1 + n_t}}_{\text{inverse document frequency}}$$
+  </div>
+  <p class="small">$N$ is the number of documents and $n_t$ the number
+  containing $t$. The second factor is what stops <em>the</em> and
+  <em>movie</em> dominating the first. Scikit-Learn uses a smoothed variant,
+  $\log\frac{1+N}{1+n_t} + 1$, and normalises each row to unit length.</p>
+  <p class="fail small">Note what is not in that formula: position. The bag has
+  no order, so it cannot see that <em>not</em> changes the word after it.</p>
+</section>
+
+<section data-menu-title="tf-idf on three reviews">
+  <h2>tf-idf on three reviews</h2>
+  <table>
+    <tr><th></th><th class="num">the</th><th class="num">was</th><th class="num">film</th><th class="num">great</th><th class="num">awful</th><th class="num">acting</th></tr>
+    <tr><td><em>idf</em>: in how many reviews?</td><td class="num">1.00</td><td class="num">1.00</td><td class="num">1.29</td><td class="num">1.29</td><td class="num">1.69</td><td class="num">1.69</td></tr>
+    <tr><td>&ldquo;the film was awful&rdquo;</td><td class="num">0.39</td><td class="num">0.39</td><td class="num">0.50</td><td class="num">&mdash;</td><td class="num"><strong>0.66</strong></td><td class="num">&mdash;</td></tr>
+    <tr><td>&ldquo;the film was great&rdquo;</td><td class="num">0.43</td><td class="num">0.43</td><td class="num">0.56</td><td class="num">0.56</td><td class="num">&mdash;</td><td class="num">&mdash;</td></tr>
+    <tr><td>&ldquo;the acting was great&rdquo;</td><td class="num">0.39</td><td class="num">0.39</td><td class="num">&mdash;</td><td class="num">0.50</td><td class="num">&mdash;</td><td class="num"><strong>0.66</strong></td></tr>
+  </table>
+  <ul class="tight small">
+    <li><em>the</em> and <em>was</em> are in all three reviews: the smallest
+        idf, $\log\frac{4}{4} + 1 = 1$</li>
+    <li><em>awful</em> and <em>acting</em> are in one: the largest,
+        $\log\frac{4}{2} + 1$</li>
+    <li>Each row is then scaled to length 1, so a long review does not
+        outweigh a short one</li>
+  </ul>
+  <p class="small">On the corpus every review becomes a row like these, with one
+  column per word or pair of words in the training reviews: over a hundred
+  thousand columns, almost all zero. The logistic regression then learns one
+  weight per column.</p>
+</section>
+
+<!-- 12 -->
+<section data-menu-title="Bag of words code">
+  <h2>The whole anchor, in ten lines</h2>
+  <pre><code class="language-python" data-trim data-line-numbers="1-10|4-6|8-10">from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+
+# fit on the 5,000 reviews the networks get, and on nothing else
+vec = TfidfVectorizer(min_df=2, ngram_range=(1, 2))
+X_fit = vec.fit_transform(fit_x)
+
+clf = LogisticRegression(max_iter=2000, C=4.0).fit(X_fit, fit_y)
+acc = (clf.predict(vec.transform(test_x)) == test_y).mean()
+print(f"tf-idf + logistic regression: {acc:.1%}")
+  </code></pre>
+  <p class="small">Every model today is fitted on the same 5,000 training
+  reviews and scored on all 25,000 test reviews, so a gap between two of them is
+  the method, not the data. Line 6 is <code>fit_transform</code> on those
+  reviews; line 9 is <code>transform</code> on the test reviews. Different
+  verbs. Hold on to that &mdash; it is the last thing we do in the next
+  lecture.</p>
+</section>
+
+<!-- 13 -->
+<section data-menu-title="Baselines measured">
+  <h2>The anchors, measured</h2>
+  <table>
+    <tr><th>Model</th><th class="num">Features</th><th class="num">Test accuracy</th></tr>
+    <tr><td>Always predict one class</td><td class="num">&mdash;</td><td class="num">50.0%</td></tr>
+    <tr><td>tf-idf, single words</td><td class="num">21,868</td><td class="num">86.1%</td></tr>
+    <tr><td class="fix">tf-idf, words and pairs</td><td class="num">121,051</td><td class="num hit">86.7%</td></tr>
+  </table>
+  <p class="lead">86.7%, from counting words in 5,000 reviews.</p>
+  <p class="small">Adding pairs of adjacent words buys 0.6 points, and
+  pairs are the cheapest way a bag can see <em>not good</em>. The
+  brief&rsquo;s <em>other</em> requirement &mdash; &ldquo;within the hour&rdquo;
+  &mdash; is one the metric cannot see: a bag of words scores the whole
+  test set long before the hour is up.</p>
+</section>
+
+<!-- 14 -->
+<section data-menu-title="Softmax">
+  <h2>Softmax</h2>
+  <p>The last linear layer returns $K$ unbounded numbers, the
+  <strong>logits</strong> $\mathbf{z}$. Softmax maps them to a probability
+  vector:</p>
+  <div class="eqn-box">
+    $$\sigma(\mathbf{z})_k \;=\; \frac{e^{z_k}}{\sum_{j=1}^{K} e^{z_j}}
+      \qquad k = 1,\dots,K$$
+  </div>
+  <ul class="tight small">
+    <li>Every entry is positive, because $e^{x} &gt; 0$</li>
+    <li>They sum to 1, because the denominator is the sum of the numerators</li>
+    <li>It is order-preserving: $z_i &gt; z_j \iff \sigma(\mathbf{z})_i &gt;
+        \sigma(\mathbf{z})_j$</li>
+  </ul>
+  <p class="small">The third point already tells you that
+  <code>argmax</code> does not need it. A prediction never requires softmax.</p>
+</section>
+
+<!-- 15 -->
+<section data-menu-title="Cross-entropy">
+  <h2>Cross-entropy</h2>
+  <p>Between a target distribution $\mathbf{y}$ and a predicted $\mathbf{p}$:</p>
+  <div class="eqn-box">
+    $$H(\mathbf{y}, \mathbf{p}) \;=\; -\sum_{k=1}^{K} y_k \log p_k$$
+  </div>
+  <p>A hard label is one-hot &mdash; $y_c = 1$, the rest 0 &mdash; so every term
+  but one dies:</p>
+  <div class="eqn-box">
+    $$L \;=\; -\log p_c$$
+  </div>
+  <aside class="notes">Say out loud that the loss therefore looks at exactly one
+  number, the probability given to the right answer, and is blind to how the
+  remaining mass is spread over the wrong ones. That matters the moment there
+  are more than two classes.</aside>
+</section>
+
+<!-- 16 -->
+<section class="figslide" data-menu-title="◆ p minus y">
+  <h2>The gradient is $\mathbf{p} - \mathbf{y}$</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l22-gradient.svg"
+         alt="Bar chart of softmax probabilities beside a one-hot target for five classes, with purple dots marking the autograd gradient sitting exactly at the difference of the two bars.">
+  </figure>
+  <p class="takeaway">Differentiate $-\log p_c$ with respect to the logits and
+  the result is prediction minus target. The dots are what PyTorch computed; the
+  bars are what the algebra predicts. They agree to 5.551e-17.</p>
+</section>
+
+<!-- 17 -->
+<section data-menu-title="Failure condition &middot; the softmax applied twice">
+  <h2>The softmax applied twice</h2>
+  <div class="panel panel-when">
+    <span class="panel-title">Failure condition</span>
+    Apply a softmax before a loss that expects logits and nothing raises, the model still trains, and the gradient it trains on is the wrong one. <code>nn.CrossEntropyLoss</code> applies the softmax itself, so it must be given logits: $\mathbf{p} - \mathbf{y}$ is the gradient only when the softmax is applied once.
+  </div>
+</section>
+
+<!-- 18 -->
+<section data-menu-title="The plan">
+  <h2>The plan, in four boxes</h2>
+  <table>
+    <tr><th>Stage</th><th>In</th><th>Out</th></tr>
+    <tr><td>Tokenize</td><td>one string</td><td><code>(192,)</code> integers</td></tr>
+    <tr><td>Embed</td><td><code>(B, 192)</code></td><td><code>(B, 192, 128)</code></td></tr>
+    <tr><td>Recur</td><td><code>(B, 192, 128)</code></td><td><code>(B, 128)</code></td></tr>
+    <tr><td>Head</td><td><code>(B, 128)</code></td><td><code>(B, 2)</code></td></tr>
+  </table>
+  <p class="small">Keep those four shapes in view. <em>What is the shape
+  here?</em> is the question that catches most of what goes wrong from here
+  on.</p>
+</section>
+
+<!-- 19 -->
+<section data-menu-title="What is a token">
+  <h2>Step 1 &middot; what is a token?</h2>
+  <p class="lead">The unit the model counts as one thing.</p>
+  <ul class="tight small">
+    <li><strong>Character</strong> &mdash; tiny vocabulary, sequences six times
+        longer, and every fact about a word has to be relearned from letters</li>
+    <li><strong>Word</strong> &mdash; the obvious choice, and the one that
+        breaks</li>
+    <li><strong>Subword</strong> &mdash; the compromise the field settled on,
+        and the subject of the next slides</li>
+  </ul>
+  <p class="small muted">This is a modelling decision, not a preprocessing
+  detail. It fixes the vocabulary, the sequence length, and what the model can
+  possibly represent.</p>
+</section>
+
+<!-- 20 -->
+<section data-menu-title="Our tokenizer">
+  <h2>Our word tokenizer, in full</h2>
+  <pre><code class="language-python" data-trim>
+WORD_RE = re.compile(r"[a-z0-9']+")
+
+def word_tokens(s):
+    return WORD_RE.findall(s.lower().replace("&lt;br /&gt;", " "))
+  </code></pre>
+  <p>That is the whole specification. Three decisions are already made in it, and
+  every one is arguable:</p>
+  <ul class="tight small">
+    <li>Case is destroyed &mdash; <em>Terrible</em> and <em>terrible</em> become
+        one token</li>
+    <li>Punctuation is destroyed &mdash; so is the exclamation mark</li>
+    <li>The corpus is HTML, and <code>&lt;br /&gt;</code> is not a word</li>
+  </ul>
+  <p class="fail small">If you had not looked at the raw text you would have
+  learned <code>br</code> as one of the commonest words in the corpus.</p>
+  <div class="panel panel-when">
+    <span class="panel-title">Failure condition &mdash; a vocabulary that can miss</span>
+    Word-level tokenisation has an open vocabulary: the next review can always contain a word the table has never seen, and the rate over distinct words is far worse than the rate over tokens &mdash; those are the informative ones. Subword cannot miss, because it falls back to characters.
+  </div>
+</section>
+
+<!-- 21 -->
+<section class="figslide" data-menu-title="◆ Out of vocabulary">
+  <h2>What a word vocabulary costs you</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l21-oov.svg"
+         alt="Two curves against vocabulary size, from 2,000 words to all 42,370 in the fit split: the share of test tokens unseen falls from about seventeen per cent to about two per cent, while the share of distinct test words unseen stays above sixty per cent, with a flat green line at zero for the subword tokenizer.">
+  </figure>
+  <p class="takeaway fail">The token rate looks survivable. The rate over
+  <em>distinct</em> words never does &mdash; and those are the informative ones.</p>
+  <p class="small muted">Even at the full 42,370-word vocabulary of the
+  <em>fit</em> split &mdash; every word in the 5,000 reviews a model fits on
+  &mdash; 61.3% of the distinct words in the test set have never been seen.
+  That is the floor of the upper curve.</p>
+</section>
+
+<!-- 22 -->
+<section data-menu-title="Subword idea">
+  <h2>Step 1b &middot; subword tokenisation</h2>
+  <p class="lead">Keep whole words for the common ones. Break the rest into
+  pieces that <em>are</em> in the vocabulary.</p>
+  <ul class="tight small">
+    <li>Start from characters, which cover everything by construction</li>
+    <li>Repeatedly merge the commonest adjacent pair into a new token, until the
+        vocabulary reaches the size you asked for</li>
+    <li>Common words survive whole; rare words end up as two or five pieces</li>
+  </ul>
+  <p class="small">Byte-pair encoding, and WordPiece, which differs only in the
+  criterion for which pair to merge. Chapter 14 names both.</p>
+  <p class="small muted">The merges are learned <strong>once</strong>, on some
+  corpus, and then shipped. That is the first pretrained thing we meet today.</p>
+  <a class="anim-link" href="../animations/lecture-17.html#bpe" target="_blank">Animation</a>
+</section>
+
+<!-- 23 -->
+<section class="figslide" data-menu-title="◆ Two tokenizers">
+  <h2>The same sentence, twice</h2>
+  <figure class="fig fig-tall">
+    <img src="../assets/figures/d-tokenise.svg"
+         alt="One sentence tokenised two ways: seven word boxes with the last, discombobulating, outlined in red and an arrow to a box reading UNK seen zero times; below, thirteen subword boxes where unwatchable becomes un, hash-hash-watch, hash-hash-able.">
+  </figure>
+  <p class="takeaway">Above, the rarest and most informative word became
+  nothing. Below, it became four pieces the model has vectors for.</p>
+</section>
+
+<!-- 24 -->
+<section data-menu-title="Why subword works">
+  <h2>Why that is a structural fix, not a patch</h2>
+  <div class="panel panel-fix">
+    <span class="panel-title">The vocabulary cannot miss</span>
+    An unseen word falls back to pieces; an unseen piece falls back to
+    characters; the character set is closed. There is no input for which the
+    tokenizer has to produce <code>[UNK]</code>.
+  </div>
+  <ul class="tight small">
+    <li>Morphology survives: <em>un</em> + <em>watch</em> + <em>able</em> keeps
+        the negation that <code>[UNK]</code> destroyed</li>
+    <li>Misspellings degrade rather than vanish</li>
+    <li>The vocabulary is a fixed size you choose, whatever the corpus</li>
+  </ul>
+</section>
+
+<!-- 25 -->
+<section data-menu-title="Embeddings">
+  <h2>Step 2 &middot; from integers to vectors</h2>
+  <p>Token 4271 is not four thousand of anything. The integer is a name, and
+  arithmetic on names is meaningless.</p>
+  <p>The obvious fix is one-hot: 20,000 columns, one of them 1.
+  That is a 20,000-dimensional vector per <em>token</em>, and 192
+  of them per review.</p>
+  <div class="panel">
+    <span class="panel-title">The embedding is the fix</span>
+    A learned table with one row per token and $d$ columns. Looking up row $i$
+    is exactly multiplying the one-hot vector by that table &mdash; done without
+    ever forming the one-hot vector.
+  </div>
+</section>
+
+<!-- 26 -->
+<section data-menu-title="The model">
+  <h2>Step 3 &middot; the classifier</h2>
+  <pre><code class="language-python" data-trim data-line-numbers="1-13|4-6|8-13">class GRUClassifier(nn.Module):
+    def __init__(self, vocab):
+        super().__init__()
+        self.emb  = nn.Embedding(vocab, 128, padding_idx=0)
+        self.rnn  = nn.GRU(128, 64, batch_first=True, bidirectional=True)
+        self.head = nn.Linear(2 * 64, 2)
+
+    def forward(self, x, lengths):
+        e = self.emb(x)
+        packed = nn.utils.rnn.pack_padded_sequence(
+            e, lengths.cpu(), batch_first=True, enforce_sorted=False)
+        _, h = self.rnn(packed)
+        return self.head(torch.cat([h[0], h[1]], dim=1))
+  </code></pre>
+  <p class="small">Thirteen lines, and eleven of them are Lecture 8. The two
+  new ones are the embedding and the packing.</p>
+</section>
+
+<!-- 27 -->
+<section data-menu-title="Why bidirectional">
+  <h2>Three choices in that model</h2>
+  <table>
+    <tr><th>Choice</th><th>Why</th></tr>
+    <tr><td><code>bidirectional=True</code></td><td>a review&rsquo;s verdict can be in the first sentence or the last</td></tr>
+    <tr><td>the final hidden state</td><td>one fixed-size summary of a variable-length input</td></tr>
+    <tr><td>GRU, not LSTM</td><td>fewer gates and parameters, and on Lecture 16&rsquo;s forecast it beat the LSTM</td></tr>
+  </table>
+  <p class="small"><code>h[0]</code> is the forward direction&rsquo;s last state,
+  <code>h[1]</code> the backward direction&rsquo;s &mdash; which, read as a sequence,
+  is the <em>first</em> token. Concatenating them gives the head both ends.</p>
+</section>
+
+<!-- 28 -->
+<section class="figslide" data-menu-title="◆ Padding">
+  <h2>Padding: what the GRU would read</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-pack-padding.svg"
+         alt="Three reviews as the rows of a grid five steps wide. 'the acting was truly awful' fills all five cells; 'loved every minute' is followed by two cells holding 0, and 'utterly boring' by three. Arrows run along every row through every cell, the zeros included, into a state h at the end of the row: green after 'awful' for the first review, red after 2 pads and after 3 pads for the other two.">
+  </figure>
+  <p class="takeaway fail">Fed the rectangle as it is, the GRU summarises a short
+  review by its state after the zeros.</p>
+</section>
+
+<section class="figslide" data-menu-title="◆ pack_padded_sequence">
+  <h2>What <code>pack_padded_sequence</code> does</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-pack-packed.svg"
+         alt="The same three reviews with the zeros gone. Each row's arrows stop at its last real word, where a green state h is read: after 'awful', after 'minute', after 'boring'. Under the steps, how many reviews are still running: 3, 3, 2, 1 and 1. Below, the packed data as it sits in memory: the ten real tokens grouped by step (the, loved, utterly; acting, every, boring; was, minute; truly; awful) and batch_sizes equal to 3, 3, 2, 1, 1.">
+  </figure>
+  <p class="takeaway">Each review runs only up to its own length, and the state
+  returned for it is the state at its last real word.</p>
+</section>
+
+<section data-menu-title="pack_padded_sequence in the model">
+  <h2><code>pack_padded_sequence</code> in the model</h2>
+  <pre><code class="language-python" data-trim>e = self.emb(x)              # zero vectors past each review's length
+packed = nn.utils.rnn.pack_padded_sequence(
+    e, lengths.cpu(), batch_first=True, enforce_sorted=False)
+_, h = self.rnn(packed)      # each review's state at its last real word</code></pre>
+  <table class="smaller">
+    <tr><td><code>lengths</code></td><td>kept when padding: the batch alone no longer says where a review ends</td></tr>
+    <tr><td><code>enforce_sorted=False</code></td><td>sorts the reviews longest first for you; <code>h</code> comes back in the batch&rsquo;s order</td></tr>
+    <tr><td><code>.cpu()</code></td><td>the lengths must be on the CPU, even when the batch is on the GPU</td></tr>
+  </table>
+  <div class="panel panel-fix">
+    <span class="panel-title">Two things it buys</span>
+    Correctness: a review of 40 words is summarised after its 40th word, not
+    after 152 zeros, and the backward direction starts at that word. Speed:
+    the layer stops on short reviews instead of stepping through the whole
+    rectangle.
+  </div>
+  <p class="small">The version without it also runs, also trains, and also
+  reports a plausible number.</p>
+</section>
+
+<!-- 32 -->
+<section data-menu-title="Result 1">
+  <h2>The result</h2>
+  <table>
+    <tr><th>Model</th><th class="num">Test accuracy</th></tr>
+    <tr><td>Always one class</td><td class="num">50.0%</td></tr>
+    <tr><td>tf-idf + logistic regression</td><td class="num">86.7%</td></tr>
+    <tr><td>GRU, our tokenizer, trainable embeddings</td><td class="num">63.0%</td></tr>
+  </table>
+  <p class="small">Both were fitted on the same 5,000 reviews, the GRU for two
+  epochs, and scored on all 25,000 test reviews.</p>
+  <p class="lead">Hold on to the third number.</p>
+  <p class="small muted">Then look at the second one for a moment before turning
+  the page.</p>
+</section>
+
+<!-- 33 -->
+<section class="figslide" data-menu-title="◆ Against the anchors">
+  <h2>Against the anchors</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l21-baselines.svg"
+         alt="Bar chart of test accuracy on 25,000 reviews, every model fitted on the same 5,000: always-positive at 50.0%, tf-idf unigram at 86.1%, tf-idf with bigrams at 86.7%, and the from-scratch GRU at 63.0%.">
+  </figure>
+  <p class="takeaway fail">The recurrent network, with an embedding it learned
+  itself, loses to counting words on the same reviews &mdash; by 23.6
+  points.</p>
+</section>
+
+<!-- 34 -->
+<section data-menu-title="Why it loses">
+  <h2>Why it loses</h2>
+  <ul class="tight small">
+    <li>The bag of words saw the same 5,000 reviews, so the gap is not the
+        data. It starts with 121,051 features that already mean something:
+        <em>terrible</em> is its own column, with a weight fitted straight on
+        the labels</li>
+    <li>Our network starts with 20,000 rows of
+        <strong>random numbers</strong> and has to discover from
+        5,000 labelled reviews, in two passes, that <em>terrible</em> and
+        <em>awful</em> are related</li>
+    <li>Most of its words are rare in 5,000 reviews, and one example is not
+        enough to learn a 128-dimensional vector</li>
+  </ul>
+  <div class="panel panel-fail">
+    <span class="panel-title">The hypothesis &mdash; and it is only a hypothesis</span>
+    The architecture is not the bottleneck. The <strong>embedding table</strong>
+    is, and it is being asked to learn the English language from
+    5,000 sentiment labels.
+  </div>
+  <p class="small muted">Written as a hypothesis on purpose. After word2vec
+  comes an experiment that can refute it, and you should decide now what
+  result would.</p>
+</section>
+
+<!-- word2vec, added 2026-12-13 at the lecturer's request -->
+<section data-menu-title="word2vec · what it is">
+  <h2>word2vec &middot; a table learned from text alone</h2>
+  <p class="lead">&ldquo;You shall know a word by the company it keeps.&rdquo;
+  <span class="small muted">&mdash; J.&nbsp;R. Firth, 1957</span></p>
+  <p class="small">Five thousand labels are too few to teach a table English.
+  But text with <strong>no</strong> label is free, and the corpus ships 50,000
+  reviews nobody labelled. word2vec (Mikolov and colleagues, 2013) learns one
+  vector per word from such text, with a task the text supervises itself.</p>
+  <div class="panel">
+    <span class="panel-title">The task</span>
+    From each word, predict the words around it. Words used in the same places
+    &mdash; <em>awful</em> and <em>dreadful</em> both turn up in &ldquo;a truly
+    ___ film&rdquo; &mdash; have to make the same predictions, so they end up
+    with nearby vectors.
+  </div>
+  <ul class="tight small">
+    <li><strong>Skip-gram</strong>: the word predicts each of its neighbours.
+        The one we train</li>
+    <li><strong>CBOW</strong>: the neighbours, averaged, predict the word</li>
+  </ul>
+</section>
+
+<section class="figslide" data-menu-title="◆ word2vec · the window">
+  <h2>How it is trained &middot; a window slides along the text</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-w2v-window.svg"
+         alt="The review the acting was truly awful, drawn twice. First the centre is was and all four other words are its contexts, giving the pairs (was, the), (was, acting), (was, truly), (was, awful). One step on the centre is truly; the is three places away and outside the window, so the pairs are (truly, acting), (truly, was), (truly, awful).">
+  </figure>
+  <p class="takeaway">Each (centre, context) pair is one training example: from
+  the centre word, predict the context word.</p>
+</section>
+
+<section data-menu-title="word2vec · the pairs">
+  <h2>How it is trained &middot; which pairs</h2>
+  <p class="small">Every word of every review takes its turn as the
+  <strong>centre</strong>, with a window of two words each side, so the pairs
+  cover the whole corpus.</p>
+  <ul class="tight">
+    <li>Pairs never run from one review into the next</li>
+    <li><strong>Frequent words are thinned first.</strong> A word that is a
+        share $f$ of the text keeps each occurrence with probability
+        $\sqrt{t/f} + t/f$, $t = 10^{-4}$: of every 100, <em>the</em> keeps 4,
+        <em>movie</em> 13, <em>awful</em> 92. <em>The</em> sits beside every
+        word, so it teaches nothing</li>
+    <li>50,000 reviews, 11,719,467 words; the 20,000 commonest are 97.0% of
+        the text; 5,564,507 survive the thinning, giving 21,958,028 pairs</li>
+  </ul>
+</section>
+
+<section data-menu-title="word2vec · the objective">
+  <h2>How it is trained &middot; a softmax over the vocabulary</h2>
+  <p class="small">Two tables: $\mathbf{v}_w$ for word $w$ as a centre, which
+  is the one we keep, and $\mathbf{u}_w$ for $w$ as a context. Skip-gram makes
+  each real pair $(c, o)$ probable:</p>
+  <div class="eqn-box">
+    $$p(o \mid c) \;=\; \frac{e^{\mathbf{u}_o^{\mathsf T}\mathbf{v}_c}}
+      {\sum_{w=1}^{V} e^{\mathbf{u}_w^{\mathsf T}\mathbf{v}_c}}
+      \qquad L \;=\; -\log p(o \mid c)$$
+  </div>
+  <p class="small">That is today&rsquo;s softmax and cross-entropy, with the
+  $V$ words of the vocabulary as the classes and the score
+  $\mathbf{u}_w^{\mathsf T}\mathbf{v}_c$ as the logit. The gradient with
+  respect to the scores is $\mathbf{p} - \mathbf{y}$ again.</p>
+  <div class="panel panel-fail">
+    <span class="panel-title">What it costs</span>
+    The denominator runs over all 20,000 context vectors, for every one of the
+    21,958,028 pairs, so each pair moves the whole context table.
+  </div>
+</section>
+
+<section data-menu-title="word2vec · negative sampling">
+  <h2>How it is trained &middot; negative sampling</h2>
+  <p class="small">Replace the 20,000-way question with a yes-or-no one:
+  <em>is this pair real, or made up?</em> For each real pair, draw $k = 5$
+  random words $n_1, \dots, n_k$ as fake contexts, and minimise</p>
+  <div class="eqn-box">
+    $$L \;=\; -\log\sigma\!\left(\mathbf{u}_o^{\mathsf T}\mathbf{v}_c\right)
+      \;-\; \sum_{i=1}^{k}\log\sigma\!\left(-\mathbf{u}_{n_i}^{\mathsf T}\mathbf{v}_c\right)$$
+  </div>
+  <ul class="tight small">
+    <li>$\sigma$ is the logistic function, a softmax over two classes: the
+        real pair&rsquo;s score is pushed up, the fake ones&rsquo; down</li>
+    <li>Each pair now moves $1 + k = 6$ context vectors, not 20,000</li>
+    <li>Fake contexts are drawn in proportion to count$^{3/4}$: common words
+        more often than rare ones, but less often than their share of the
+        text</li>
+  </ul>
+  <p class="small muted">A check on paper: with every $\mathbf{u}$ at zero,
+  every score is 0 and $L = 6\log 2 = 4.159$. The notebook asserts it before
+  training.</p>
+</section>
+
+<section class="figslide" data-menu-title="◆ word2vec · one step">
+  <h2>How it is trained &middot; one step</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-w2v-negsample.svg"
+         alt="Two tables of word vectors. In table v, the row of the centre word was is picked. Its dot product is taken with six rows of table u: the real context truly, whose sigmoid is pushed towards 1, and five fake contexts drawn at random (the, film, his, ending, plot), whose sigmoids are pushed towards 0.">
+  </figure>
+  <p class="takeaway">One real pair, five made-up ones: the step moves seven rows,
+  where the softmax would have moved all of table $\mathbf{u}$.</p>
+</section>
+
+<section data-menu-title="word2vec · the code">
+  <h2>word2vec in code</h2>
+  <pre><code class="language-python" data-trim>
+class SkipGram(nn.Module):
+    def __init__(self, vocab, dim):
+        super().__init__()
+        self.inp = nn.Embedding(vocab, dim, sparse=True)   # the vectors we keep
+        self.out = nn.Embedding(vocab, dim, sparse=True)   # a word as a context
+    # sparse: a batch updates only the rows it touches
+    def forward(self, c, o, n):
+        v   = self.inp(c)                                       # (B, dim)
+        pos = (v * self.out(o)).sum(-1)                         # real pairs
+        neg = torch.bmm(self.out(n), v.unsqueeze(2)).squeeze(2) # fake ones
+        return -(F.logsigmoid(pos) + F.logsigmoid(-neg).sum(1)).mean()
+  </code></pre>
+  <table class="smaller">
+    <tr><th>Setting</th><th class="num">Value</th></tr>
+    <tr><td>Vocabulary, vector width, window, fake contexts per pair</td><td class="num">20,000, 100, 2, 5</td></tr>
+    <tr><td>Batch, passes, learning rate</td><td class="num">16,384, one, 0.003</td></tr>
+    <tr><td>Mean loss, first and last tenth of the pass</td><td class="num">3.089 &rarr; 2.490</td></tr>
+  </table>
+</section>
+
+<section class="figslide" data-menu-title="◆ word2vec · the map">
+  <h2>What you get &middot; a map of how words are used</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/d-w2v-space.svg"
+         alt="The trained vectors of a few words, flattened to two dimensions with PCA. Left, neighbours: awful, terrible, dreadful and horrible sit together; so do excellent, superb and outstanding; boring, dull and tedious; and 1980s, sixties and 1990s, each group far from the others. Right, directions: the arrow from man to woman points roughly the same way as the arrow from actor to actress, so woman minus man plus actor is close to actress.">
+  </figure>
+  <p class="takeaway">Our trained table, flattened to two numbers a word. The
+  next two slides measure both halves in all hundred.</p>
+</section>
+
+<section data-menu-title="word2vec · neighbours">
+  <h2>What you get &middot; neighbours</h2>
+  <p class="small">The five nearest words by cosine similarity, in a table that
+  never saw a label:</p>
+  <table class="smaller">
+    <tr><th>Word</th><th>Its five nearest words</th></tr>
+    <tr><td>awful</td><td>terrible 0.92, horrible 0.91, dreadful 0.88, horrendous 0.87, abysmal 0.87</td></tr>
+    <tr><td>excellent</td><td>outstanding 0.88, superb 0.88, terrific 0.87, exceptional 0.87, fantastic 0.86</td></tr>
+    <tr><td>boring</td><td>dull 0.92, pointless 0.90, tedious 0.90, uneventful 0.90, predictable 0.90</td></tr>
+    <tr><td>funny</td><td>amusing 0.88, hilarious 0.84, hysterically 0.83, humorous 0.80, unintentionally 0.79</td></tr>
+    <tr><td>hitchcock</td><td>hitchcock&rsquo;s 0.88, alfred 0.86, fellini 0.85, cronenberg&rsquo;s 0.83, cronenberg 0.81</td></tr>
+    <tr><td>1980s</td><td>1960&rsquo;s 0.96, sixties 0.95, 1980&rsquo;s 0.94, 1990s 0.94, 60&rsquo;s 0.93</td></tr>
+  </table>
+  <p class="takeaway">Synonyms, a director&rsquo;s peers, a decade written four
+  ways: all of it learned from where words sit.</p>
+</section>
+
+<section data-menu-title="word2vec · directions">
+  <h2>What you get &middot; directions</h2>
+  <p class="small">Differences between vectors carry meaning too. <em>Man is to
+  woman as actor is to what?</em> Take the word nearest to
+  $\mathbf{v}_{\text{woman}} - \mathbf{v}_{\text{man}} + \mathbf{v}_{\text{actor}}$,
+  leaving out the three query words:</p>
+  <table class="smaller">
+    <tr><th>Query</th><th>Three nearest answers</th></tr>
+    <tr><td>woman &minus; man + actor</td><td><strong>actress</strong> 0.85, role 0.75, talented 0.71</td></tr>
+    <tr><td>she &minus; he + his</td><td><strong>her</strong> 0.90, daughter&rsquo;s 0.73, mother&rsquo;s 0.71</td></tr>
+    <tr><td>better &minus; good + bad</td><td><strong>worse</strong> 0.83, smarter 0.68, even 0.66</td></tr>
+    <tr><td>girl &minus; boy + brother</td><td>girlfriend 0.86, <strong>sister</strong> 0.86, wife 0.85</td></tr>
+  </table>
+  <p class="small">The last puts the right answer second. An analogy is a
+  nearest neighbour, not a rule, and this corpus is film reviews.</p>
+</section>
+
+<section data-menu-title="word2vec · good and bad">
+  <h2>What it does not get &middot; <em>good</em> and <em>bad</em> are neighbours</h2>
+  <table>
+    <tr><th>Word</th><th class="num">Cosine with &ldquo;good&rdquo;</th></tr>
+    <tr><td>great</td><td class="num">0.83</td></tr>
+    <tr><td><strong>bad</strong></td><td class="num"><strong>0.73</strong></td></tr>
+    <tr><td>the average word</td><td class="num">0.37</td></tr>
+  </table>
+  <p class="small"><em>Bad</em> is closer to <em>good</em> than 99.9% of
+  the other words. The two are used in the same places, &ldquo;a really ___
+  film&rdquo;, and the places are all word2vec sees.</p>
+  <div class="panel panel-fail">
+    <span class="panel-title">For sentiment, the one distinction that matters</span>
+    The table knows which words behave alike, not which are positive. So the
+    swap that follows tries a pretrained table twice: held fixed, and
+    <strong>tuned</strong> by the labels.
+  </div>
+</section>
+
+<section data-menu-title="The idea">
+  <h2>The diagnosis said the embedding table</h2>
+  <p class="lead">So replace the table. Nothing else.</p>
+  <ul class="tight small">
+    <li>Same tokenizer, same GRU, same head, same optimiser, same learning rate</li>
+    <li>Same two epochs, same seed, same 5,000 reviews, same cut at 192 words</li>
+    <li>Only <code>emb.weight</code> changes: its values, and the words it has
+        rows for</li>
+  </ul>
+  <div class="panel">
+    <span class="panel-title">The new table: word2vec, trained by Google</span>
+    The method we just ran on 50,000 reviews, run by Google on about 100
+    billion words of news: 3 million words and phrases, 300 numbers each.
+    Gensim downloads it once.
+  </div>
+  <pre><code class="language-python" data-trim>
+import gensim.downloader as gensim_api
+kv = gensim_api.load("word2vec-google-news-300")
+  </code></pre>
+  <p class="small">The vocabulary grows to every word seen twice in the fit
+  reviews and the unlabelled ones, 75,399 words: a pretrained vector means
+  something even for a word that no label contains. Google&rsquo;s table has a
+  vector for 80.8% of them.</p>
+</section>
+
+<section data-menu-title="Frozen or tuned">
+  <h2>Swap 1 &middot; Google&rsquo;s table, frozen or tuned</h2>
+  <p class="small">Each word&rsquo;s row is copied from Google&rsquo;s table,
+  300 wide; the words it lacks keep small random vectors. Then one
+  boolean:</p>
+  <pre><code class="language-python" data-trim>
+model.emb.weight.data.copy_(torch.from_numpy(E_gn))
+model.emb.weight.requires_grad = False       # frozen  — or True, tuned
+  </code></pre>
+  <table>
+    <tr><th></th><th>Frozen</th><th>Fine-tuned</th></tr>
+    <tr><td>What is learned</td><td>the GRU and head only</td><td>everything</td></tr>
+    <tr><td>Risk</td><td>the vectors may not suit the task</td><td>5,000 labels can overwrite them</td></tr>
+  </table>
+  <p class="small">Google&rsquo;s table has the same blind spot as ours:
+  the cosine of <em>good</em> and <em>bad</em> in it is 0.72. Which setting
+  is better is not decidable from the armchair. Run both.</p>
+</section>
+
+<section data-menu-title="Swap 1 measured">
+  <h2>Swap 1 &middot; measured</h2>
+  <table>
+    <tr><th>Embedding table starts as</th><th class="num">Test accuracy</th></tr>
+    <tr><td>random, our 20,000 words</td><td class="num">63.0%</td></tr>
+    <tr><td>Google&rsquo;s word2vec, frozen</td><td class="num">74.2%</td></tr>
+    <tr><td>Google&rsquo;s word2vec, tuned</td><td class="num hit">82.4%</td></tr>
+  </table>
+  <p class="lead">Over 19 points, and not one line of the classifier
+  changed.</p>
+  <p class="small">The hypothesis survived the experiment that could have
+  refuted it: the embedding table was the bottleneck. Held fixed, Google&rsquo;s
+  vectors already bring it to 74.2%; tuning them on the labels adds the rest. Each
+  run kept the epoch validation chose: the test set measures, and chooses
+  nothing.</p>
+  <aside class="notes">One seed each, and the swing is far beyond anything a seed
+  moves. Say what the frozen row means: the vectors carry the meaning in from the
+  news, before any review label touched them.</aside>
+</section>
+
+<section data-menu-title="Swap 2 · the reader">
+  <h2>Swap 2 &middot; a reader that reads more of each review</h2>
+  <p class="small">With a table that means something, the classifier itself
+  is the limit: 192 words, and only the state after the last one.</p>
+  <pre><code class="language-python" data-trim>
+out, h = self.rnn(packed)                  # two layers now, dropout between
+last = torch.cat([h[-2], h[-1]], dim=1)    # top layer, both directions
+out, _ = nn.utils.rnn.pad_packed_sequence(out, batch_first=True,
+                                          total_length=x.shape[1])
+top  = out.masked_fill(~real, -1e4).max(dim=1).values  # strongest anywhere
+mean = (out * real).sum(dim=1) / n[:, None]            # over the real words
+return self.head(self.drop(torch.cat([last, top, mean], dim=1)))
+  </code></pre>
+  <ul class="tight small">
+    <li><strong>400 words</strong> instead of 192</li>
+    <li><strong>Every position</strong>: the largest value each unit reaches
+        anywhere, and its mean over the real words, beside the last state</li>
+    <li><strong>Two GRU layers</strong> instead of one</li>
+  </ul>
+  <p class="small muted">Chosen on the 2,000 validation reviews, among a
+  handful of variants: one or two layers, frozen or tuned, more epochs.</p>
+</section>
+
+<section data-menu-title="No cut">
+  <h2>And with no cut at all?</h2>
+  <p class="small">The same reader, table, seed and two epochs. Only the length
+  changes: every batch is padded to the longest review, so each review is read
+  to its last word.</p>
+  <pre><code class="language-python" data-trim>
+def longest(texts):
+    return max(len(word_tokens(s)) for s in texts)
+
+Xf_a, Lf_a = encode_gn(fit_x, maxlen=longest(fit_x))   # 1,398 words
+  </code></pre>
+  <table class="smaller">
+    <tr><th></th><th class="num">Cut at 400</th><th class="num">No cut</th></tr>
+    <tr><td>Training reviews cut short</td><td class="num">13.2%</td><td class="num">none</td></tr>
+    <tr><td>Words read in training</td><td class="num">1,040,096</td><td class="num">1,166,212 (+12.1%)</td></tr>
+    <tr><td>Best validation accuracy</td><td class="num">88.4%</td><td class="num">88.9%</td></tr>
+    <tr><td>Test accuracy</td><td class="num">87.5%</td><td class="num"><strong>88.2%</strong></td></tr>
+  </table>
+  <p class="takeaway">12% more words, 0.7 points more. Only 13.2% of the
+  reviews ever reached the cut, so removing it could only move a little.</p>
+</section>
+
+<section class="figslide" data-menu-title="◆ The swap">
+  <h2>Five runs, the same 5,000 reviews</h2>
+  <figure class="fig fig-wide">
+    <img src="../assets/figures/l21-swap.svg"
+         alt="Bar chart of test accuracy for five GRUs, each fitted on the same 5,000 reviews: our words with a random table at 63.0%, Google's word2vec table frozen at 74.2%, tuned at 82.4%, tuned with the reader of 400 words at 87.5%, and the same reader with no cut at 88.2%, with a dashed line at the first and a dotted line at the bag of words, 86.7%.">
+  </figure>
+  <p class="takeaway">The table did most of it. The reader added over five
+  points, and the GRU passed counting words: 87.5% against 86.7%, and 88.2%
+  reading every word.</p>
+  <p class="small">The gap is closed, not blown open. On these reviews, which
+  words occur carries most of the verdict, and the bag has every word from the
+  start.</p>
+</section>
+
+<section data-menu-title="What moved">
+  <h2>What moved, and what did not</h2>
+  <table>
+    <tr><th>Swap 1 changed</th><th>Swap 2 changed</th><th>Never changed</th></tr>
+    <tr><td>the values in one tensor</td><td>192 words &rarr; 400</td><td>the data, the split, the metric</td></tr>
+    <tr><td>the words it has rows for</td><td>every position read, not only the last</td><td>the loss, the optimiser</td></tr>
+    <tr><td>whether it is trainable</td><td>two layers, dropout</td><td>epochs, batch size, learning rate, seed</td></tr>
+  </table>
+  <p class="small">Swap 1 is a few lines of code, and with 5,000 labels and
+  two epochs it was worth 19.3 test points. Swap 2, the architecture work in
+  the middle column, was worth over five, and it paid only once the input
+  meant something. Taking the cut away altogether added 0.7 more.</p>
+</section>
+
+<!-- 40 -->
+<section data-menu-title="Checklist">
+  <h2>Text checklist &mdash; keep this</h2>
+  <ul class="tight small">
+    <li>Was the vocabulary built on the training split only?</li>
+    <li>Is the tokenizer the same object at fit time and at inference?</li>
+    <li>Are true lengths carried alongside the padded batch?</li>
+    <li>Does padding change the output? Assert that it does not</li>
+    <li>What fraction of the test tokens is <code>[UNK]</code>? Count it</li>
+    <li>How much of each review survives truncation? Count that too</li>
+  </ul>
+  <p class="small muted">Six questions. The first is the one that will cost you
+  the most, and it is the one the next lecture ends on.</p>
+</section>
+
+<!-- 41 -->
+<section class="notebook-slide" data-menu-title="★ The notebook">
+  <h2>The notebook for this lecture</h2>
+  <p class="colab-line">
+    <a class="colab-btn" target="_blank"
+       href="https://colab.research.google.com/github/fabsilvestri/AIML-Course/blob/main/notebooks/lecture-17.ipynb">Open Lecture 17 in Colab</a>
+  </p>
+  <ul class="tight small">
+    <li><strong>Runs on free CPU.</strong> IMDb is subsampled; the last two
+        models are the slowest cells in the course</li>
+    <li>The corpus, the review lengths and the cut at 192, and both
+        bag-of-words anchors</li>
+    <li>The gradient of cross-entropy with respect to the logits, verified
+        against autograd: it really is prediction minus target</li>
+    <li>The word vocabulary against subword pieces, the embedding, the packed
+        GRU classifier</li>
+    <li>word2vec trained on the 50,000 unlabelled reviews, its neighbours
+        and its analogies &mdash; then Google&rsquo;s, downloaded with
+        Gensim, swapped in one change at a time</li>
+  </ul>
+  <div class="panel">
+    <span class="panel-title">What to change</span>
+    Concatenate <code>h[0]</code> with itself instead of <code>h[1]</code>. The
+    shapes and parameter count are unchanged, nothing raises, and the backward
+    direction is dead weight. What happens to the accuracy?
+  </div>
+</section>
+
+<section data-menu-title="Summary">
+  <h2>What we did</h2>
+  <ol class="tight small">
+    <li>Framed a free-text brief on a balanced corpus, so accuracy is
+        defensible, and measured a bag-of-words anchor at 86.7%, on the same
+        5,000 reviews the networks get, before building any network</li>
+    <li>Softmax turns logits into probabilities; cross-entropy against a hard
+        label is $-\log p_c$, and its gradient with respect to the logits is
+        exactly <strong>prediction minus target</strong> &mdash; so the loss is
+        given logits, never a softmax</li>
+    <li>A word vocabulary is closed: 61.3% of the distinct test words are
+        unseen even at its full size. A subword tokenizer cannot miss</li>
+    <li>An embedding is a trainable table; a packed bidirectional GRU on top of
+        it lost to counting words, 63.0% against 86.7%</li>
+    <li>word2vec learns a table from text with no labels, by telling each
+        word&rsquo;s real neighbours from random words: synonyms come out
+        close, and so do <em>good</em> and <em>bad</em></li>
+    <li>Swapped one table and nothing else: Google&rsquo;s word2vec, tuned,
+        bought 19.3 test points; a reader of up to 400 words then took
+        the GRU past counting words, 87.5% against 86.7%, and 88.2% with no
+        cut</li>
+  </ol>
+</section>
+
+<!-- 43 -->
+<!-- BEGIN EXERCISES -->
+<section class="divider" data-menu-title="◆ Exercises · Lecture 17">
+  <p class="kicker">Not presented &mdash; for afterwards</p>
+  <h1>Exercises<br>Lecture 17</h1>
+  <p class="clock">five, in the style of the written paper</p>
+</section>
+
+<section data-menu-title="Exercises · 17">
+  <h2>Exercises &mdash; Lecture 17</h2>
+  <ul class="ex-list">
+    <li>Replacing only the embedding table with Google's word2vec moved test accuracy from 63.0% (our words, random vectors) to 74.2% frozen and 82.4% tuned; a reader of up to 400 words then reached 87.5%. Why was the table changed alone first, and what does the frozen run add? <span class="ex-marks">[5]</span></li>
+    <li>State the gradient of cross-entropy with respect to the logits for a one-hot target, and what each row of that gradient must sum to. <span class="ex-marks">[5]</span></li>
+    <li>A classifier's <code>forward</code> ends in a softmax, and its output is passed to <code>nn.CrossEntropyLoss</code>. State what happens in training, and the fix. <span class="ex-marks">[5]</span></li>
+  </ul>
+  <p class="ex-note">Solutions on Lecture 18&rsquo;s deck.</p>
+</section>
+
+<section data-menu-title="Exercises · 17 (2)">
+  <h2>Exercises &mdash; Lecture 17 (continued)</h2>
+  <ul class="ex-list" style="counter-reset: ex 3">
+    <li>A padded batch is fed to a GRU without <code>pack_padded_sequence</code>. State what the returned state summarises for a review shorter than the cut, and a test that detects it. <span class="ex-marks">[5]</span></li>
+    <li>Enlarging a word vocabulary drives the share of unseen distinct test words down, but even the full 42,370-word vocabulary leaves 61.3% of them unseen. Explain why a larger vocabulary is not the fix, and name what is. <span class="ex-marks">[4]</span></li>
+  </ul>
+  <p class="ex-note">Solutions on Lecture 18&rsquo;s deck.</p>
+</section>
+
+<section class="divider" data-menu-title="◇ Solutions · Lecture 16">
+  <p class="kicker">The five set at the end of Lecture 16</p>
+  <h1>Solutions<br>Lecture 16</h1>
+  <p class="clock">not part of this lecture</p>
+</section>
+
+<section data-menu-title="Solutions · 16">
+  <h2>Solutions &mdash; Lecture 16</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>1.</strong> A recurrent cell is drawn as one box whose output arrow loops back into it. Explain why backpropagation&hellip;</p>
+      <p class="lead"><span class="fix">The output is also the input, so the graph has a cycle and the backward walk from the loss has no order. Drawn out, one copy per day with shared weights, it is a chain: backpropagation through time.</span></p>
+      <ul class="tight smaller">
+        <li>Backpropagation walks the graph backwards from the loss, node by node</li>
+        <li>Drawn out, it is a 56-layer network with one set of weights</li>
+      </ul>
+    </div>
+    <div>
+      <p class="smaller"><strong>2.</strong> A one-layer RNN beats a three-layer RNN on test and on train. Re-run with only the seed changed, the same&hellip;</p>
+      <p class="lead"><span class="fix">On one seed. The seed fixes every random choice in training, starting with the initial weights, and it moves each model's score by more than the gap between the two models. Settle it with several seeds and a gap larger than their spread, or report it as undecided.</span></p>
+      <ul class="tight smaller">
+        <li>Under four seeds the deeper network won twice and lost twice, and two runs failed outright</li>
+        <li>If two models differ by less than one model moves between seeds, the comparison is undecided</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section data-menu-title="Solutions · 16 (2)">
+  <h2>Solutions &mdash; Lecture 16 (2)</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>3.</strong> Gates were introduced after a plain recurrent cell failed over long windows. State the mechanism, in terms of&hellip;</p>
+      <p class="lead"><span class="fix">The gradient carries 56 copies of the same matrix, and powers of one matrix vanish or explode; gates provide an additive path whose derivative is near one.</span></p>
+      <ul class="tight smaller">
+        <li>Repeated multiplication through a deep stack, one factor per step, is what makes a gradient vanish or explode</li>
+        <li>A gate lets information pass without being multiplied at every step</li>
+      </ul>
+    </div>
+    <div>
+      <p class="smaller"><strong>4.</strong> A colleague builds the multivariate forecaster with day_type.shift(-1) as a feature and objects that it reads&hellip;</p>
+      <p class="lead"><span class="fix">It is not a leak. Ask whether the value is available at prediction time: the next day&rsquo;s type is on the public calendar, its ridership is not.</span></p>
+      <ul class="tight smaller">
+        <li>The sign of the shift decides nothing; the timing of the information does</li>
+        <li>No static check can answer it: it is a property of the world, not of the code</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section data-menu-title="Solutions · 16 (3)">
+  <h2>Solutions &mdash; Lecture 16 (3)</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>5.</strong> Report the training MAE beside the test MAE. Name the two failures the pair distinguishes, and say why the&hellip;</p>
+      <p class="lead"><span class="fix">Underfitting, where both are poor, and overfitting, where train is far better. They have opposite fixes.</span></p>
+      <ul class="tight smaller">
+        <li>A single bad test number is consistent with either</li>
+        <li>More capacity fixes one and makes the other worse</li>
+      </ul>
+    </div>
+  </div>
+</section>
+<!-- END EXERCISES -->
+
+<!-- 50 -->
+<section class="divider" data-menu-title="Next">
+  <p class="kicker">Lecture 18 &middot; G&eacute;ron Ch. 14&ndash;15</p>
+  <h1>Attention and transformers</h1>
+  <p class="small">
+    Scaled dot-product attention &mdash; queries, keys and values, and why the
+    scores are divided by $\sqrt{d_k}$<br>
+    Fine-tuning a pretrained transformer on these reviews, against today&rsquo;s
+    models<br>
+    Sentence embeddings for search and grouping &mdash; and where a fitted step
+    leaks
+  </p>
+  <p class="clock">Run the Lecture 17 notebook first</p>
+</section>
+</div>
+</div>
+
+<div class="deck-footer">
+  Applications of Machine Learning
+  <span class="sep">&middot;</span> Lecture 17
+  <span class="sep">&middot;</span> Text
+</div>
+
+<script src="../assets/js/print-mode.js"></script>
+<script src="../lib/reveal.js/dist/reveal.js"></script>
+<script src="../lib/reveal.js/plugin/notes/notes.js"></script>
+<script src="../lib/reveal.js/plugin/highlight/highlight.js"></script>
+<script src="../lib/reveal.js/plugin/math/math.js"></script>
+<script src="../lib/reveal.js/plugin/search/search.js"></script>
+<script src="../lib/reveal.js/plugin/zoom/zoom.js"></script>
+<script src="../lib/reveal-menu/menu.js"></script>
+<script src="../lib/reveal-chalkboard/plugin.js"></script>
+
+<script>
+Reveal.initialize({
+  // Flush-left, fixed-top. Centring both axes swung the h2 baseline
+  // 16px-241px across the deck, and made overflow invisible.
+  center: false,
+  hash: true,
+  slideNumber: 'c/t',
+  history: false,
+  transition: 'slide',
+  transitionSpeed: 'fast',
+  width: 1280,
+  height: 720,
+  margin: 0.055,
+  minScale: 0.2,
+  maxScale: 2.0,
+  pdfSeparateFragments: false,
+
+  katex: {
+    local: '../lib/katex',
+    delimiters: [
+      { left: '$$',  right: '$$',  display: true  },
+      { left: '$',   right: '$',   display: false },
+      { left: '\\(', right: '\\)', display: false },
+      { left: '\\[', right: '\\]', display: true  }
+    ],
+    ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
+  },
+
+  menu: {
+    side: 'left',
+    numbers: true,
+    titleSelector: 'h1, h2, h3',
+    useTextContentForMissingTitles: false,
+    hideMissingTitles: false,
+    markers: true,
+    custom: false,
+    themes: false,
+    transitions: false,
+    openButton: true,
+    openSlideNumber: true,
+    keyboard: true
+  },
+
+  chalkboard: {
+    boardmarkerWidth: 3,
+    chalkWidth: 5,
+    chalkEffect: 0.4,
+    toggleChalkboardButton: { left: '78px', bottom: '30px', top: 'auto', right: 'auto' },
+    toggleNotesButton:      { left: '30px', bottom: '30px', top: 'auto', right: 'auto' }
+  },
+
+  customcontrols: { controls: [] },
+
+  plugins: [
+    RevealNotes,
+    RevealHighlight,
+    RevealMath.KaTeX,
+    RevealSearch,
+    RevealZoom,
+    RevealMenu,
+    RevealChalkboard
+  ]
+}).then(() => {
+  // Suppress the footer on full-bleed slides, where it is unreadable.
+  const footer = document.querySelector('.deck-footer');
+  const syncFooter = () => {
+    const s = Reveal.getCurrentSlide();
+    if (!s || !footer) return;
+    footer.classList.toggle('is-hidden',
+      s.classList.contains('divider') || s.classList.contains('title-slide'));
+  };
+  Reveal.on('slidechanged', syncFooter);
+  syncFooter();
+});
+</script>
+
+</body>
+</html>
