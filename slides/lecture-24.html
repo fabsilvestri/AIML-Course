@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <link rel="icon" href="../assets/img/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="../assets/img/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="../assets/img/favicon-180.png">
+  <meta name="theme-color" content="#0b3d62">
+<title>Lecture 24 — ML system design interview: recommendations from millions of listings</title>
+
+<link rel="stylesheet" href="../lib/reveal.js/dist/reset.css">
+<link rel="stylesheet" href="../lib/reveal.js/dist/reveal.css">
+<link rel="stylesheet" href="../lib/reveal.js/dist/theme/white.css" id="theme">
+<link rel="stylesheet" href="../lib/reveal.js/plugin/highlight/monokai.css">
+<link rel="stylesheet" href="../lib/reveal-menu/menu.css">
+<link rel="stylesheet" href="../lib/reveal-chalkboard/style.css">
+<link rel="stylesheet" href="../assets/css/custom.css">
+  <link rel="stylesheet" href="../assets/css/print.css" media="print">
+</head>
+<body>
+
+<div class="reveal eqn-centre">
+<div class="slides">
+
+
+<section class="title-slide" data-menu-title="Title">
+  <h1>ML system design interview</h1>
+  <p class="subtitle">Recommendations from millions of listings &mdash; retrieval
+  first, then ranking</p>
+  <p><span class="badge badge-lec">Lecture 24</span>
+     <span class="badge badge-notes">Mock interview &middot; online</span></p>
+  <p class="meta">
+    Applications of Machine Learning<br>
+    BSc Mathematics of Artificial Intelligence &middot; Third year
+  </p>
+  <aside class="notes">The third mock interview, and the first online. Same
+  format as the two before: you are the interviewer, the class is the
+  candidate, and at every "Your turn" slide they answer before you show the
+  strong one. Today the deep dive is the retrieval stage: how a few hundred
+  listings are chosen out of millions before any rich model sees them.</aside>
+</section>
+
+
+<section data-menu-title="Where we are">
+  <h2>Where we are</h2>
+  <p class="small">Today&rsquo;s system is built from pieces you have already
+  measured on text and on ratings.</p>
+  <table class="smaller">
+    <tr><th>The piece</th><th>Where we saw it</th></tr>
+    <tr><td>BM25 over an inverted index; a query in, a ranking out</td><td>Lecture 20</td></tr>
+    <tr><td>Bi-encoders and a dense index; hybrid lists fused by reciprocal rank; a cross-encoder that re-ranks; the ceiling the first stage sets</td><td>Lecture 21</td></tr>
+    <tr><td>Retrieval with the query removed; implicit feedback has no negatives</td><td>Lecture 22</td></tr>
+    <tr><td>Two towers; the softmax over the catalogue; cold start; a split in time; popularity in every table; the feedback loop</td><td>Lecture 23</td></tr>
+    <tr><td>The interview itself, and the deep dive</td><td>Lectures 9–10 and 16</td></tr>
+  </table>
+  <p class="small fix">Nothing new is needed. What is new is putting them in
+  one pipeline, and saying what each stage may get wrong.</p>
+</section>
+
+
+<section data-menu-title="Today">
+  <h2>Today</h2>
+  <ol>
+    <li><strong>The prompt</strong> &mdash; the home feed of a second-hand
+        marketplace, with millions of listings for sale</li>
+    <li><strong>The overview</strong> &mdash; clarify, frame, metrics and
+        labels, at the pace of a real interview</li>
+    <li><strong>The deep dive</strong> &mdash; which few hundred listings
+        reach the model: the funnel, the sources of candidates, and how to
+        measure them. Then the ranker that orders them</li>
+    <li><strong>The rest of the system</strong>, the whole design on one
+        slide, the follow-ups and the red flags</li>
+  </ol>
+  <p class="small muted">No notebook today: a shared whiteboard and a
+  conversation.</p>
+</section>
+
+
+<section data-menu-title="Online">
+  <h2>How the interview runs online</h2>
+  <ul class="tight small">
+    <li>At every <strong>Your turn</strong>, the class goes into breakout
+        rooms of two or three and writes an answer together</li>
+    <li>Back in the main room, one room answers aloud; the others add what is
+        missing in the chat</li>
+    <li>Then the strong answer, and the red flags it avoids</li>
+    <li>Cameras are optional; a written answer in the chat counts as
+        speaking</li>
+  </ul>
+  <div class="panel">
+    <span class="panel-title">How to survive a deep dive</span>
+    Answer the question asked, then say what it costs. When you do not know,
+    say how you would find out: which experiment, on which data.
+  </div>
+  <aside class="notes">Open the breakout rooms before the first "Your turn"
+  so that the groups stay the same all lecture.</aside>
+</section>
+
+
+<section class="divider" data-menu-title="◆ The prompt">
+  <p class="kicker">The interviewer</p>
+  <h1>&ldquo;We run a second-hand marketplace app. Millions of listings are
+  for sale at any moment. Design the &lsquo;Recommended for you&rsquo; feed on
+  the home screen.&rdquo;</h1>
+  <p class="clock">What do you say first?</p>
+</section>
+
+
+<section data-menu-title="1 · Your turn">
+  <p class="kicker">Step 1 &middot; Your turn</p>
+  <h2>Before you design anything: what do you ask?</h2>
+  <p class="lead">Write down the questions that would change the design.</p>
+  <p class="small muted">How big the catalogue is and how fast it changes,
+  what a success is, what you know about a user, where buyer and seller meet,
+  and how fast the feed must appear.</p>
+</section>
+
+
+<section data-menu-title="1 · The questions">
+  <h2>Step 1 &mdash; The questions, and why each one matters</h2>
+  <table class="smaller">
+    <tr><th>Question</th><th>Why it changes the design</th></tr>
+    <tr><td>How many listings, and how long does one live?</td><td>whether any model can score them all; whether an item can be learned from its history</td></tr>
+    <tr><td>What counts as a success?</td><td>a click, a save, a message to the seller, a sale: the label, and the metric</td></tr>
+    <tr><td>What do we know about a user?</td><td>views, saves, searches, location: what the user side of the model can read</td></tr>
+    <tr><td>Where do buyer and seller meet?</td><td>in person, nearby: distance becomes a constraint, not a feature</td></tr>
+    <tr><td>How fast must the feed appear?</td><td>how many listings a model can afford to score per request</td></tr>
+    <tr><td>What does the feed show today?</td><td>the baseline, and the log that every label will come from</td></tr>
+  </table>
+</section>
+
+
+<section data-menu-title="1 · The answers">
+  <h2>Step 1 &mdash; What the interviewer answers</h2>
+  <ul class="tight small">
+    <li><strong>Catalogue:</strong> tens of millions of live listings, each
+        a single object that <strong>sells once</strong>, most within a few
+        weeks; hundreds of thousands are posted every day</li>
+    <li><strong>Success:</strong> the buyer messages the seller; most sales
+        follow a message. Clicks are cheap, and a striking photo earns them</li>
+    <li><strong>Users:</strong> millions a day. Views, saves, messages and
+        searches are logged; many open the app without searching</li>
+    <li><strong>Meeting:</strong> most trades are in person, so a listing far
+        from the buyer is useless however well it matches</li>
+    <li><strong>Speed:</strong> the feed must appear as fast as the screen
+        does; a rich model can score a few hundred listings in that time</li>
+    <li><strong>Today:</strong> the newest listings nearby</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Write it on the board</span>
+    Two facts will decide the deep dive: <em>tens of millions</em> of
+    listings against <em>a few hundred</em> scores per request, and listings
+    that are <em>gone before they have a history</em>.
+  </div>
+</section>
+
+
+<section data-menu-title="2 · Your turn">
+  <p class="kicker">Step 2 &middot; Your turn</p>
+  <h2>State the machine learning task</h2>
+  <p class="lead">What goes in, what comes out, and why can it not be one
+  model?</p>
+</section>
+
+
+<section data-menu-title="2 · The framing">
+  <h2>Step 2 &mdash; Input, output, decision</h2>
+  <ul class="tight small">
+    <li><strong>Input:</strong> the user &mdash; recent views, saves, messages
+        and searches, location &mdash; and the live catalogue</li>
+    <li><strong>Output:</strong> a ranked list of listings the user has not
+        contacted, scored by the probability that they will message the
+        seller. It is retrieval with the query removed</li>
+    <li><strong>Why not one model:</strong> scoring every listing for every
+        request is tens of millions of scores, and the budget is a few
+        hundred. So <strong>two stages</strong>: a cheap one that picks
+        candidates, a rich one that orders them</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Red flag</span>
+    One classifier, &ldquo;will this user buy this listing?&rdquo;, applied to
+    the whole catalogue. Its accuracy is not the problem: it can never run.
+  </div>
+</section>
+
+
+<section data-menu-title="3–4 · Quickly">
+  <h2>Steps 3 and 4 &mdash; Metrics and labels, at interview pace</h2>
+  <div class="cols">
+    <div>
+      <p class="small"><strong>Metrics</strong></p>
+      <ul class="tight smaller">
+        <li>Offline: of the listings a user messaged in a later period, how
+            many the feed would have put in its top ten; NDCG@10 for the
+            order</li>
+        <li>The popularity baseline in the same table: the most-messaged
+            live listings nearby</li>
+        <li>Online: messages and sales per user; clicks only as a
+            guardrail</li>
+        <li>For the sellers: the share of new listings that reach anyone</li>
+      </ul>
+    </div>
+    <div>
+      <p class="small"><strong>Labels</strong></p>
+      <ul class="tight smaller">
+        <li>A message is a positive; a view a weak one; an unseen listing is
+            <em>not</em> a negative &mdash; implicit feedback has none</li>
+        <li>The log holds only what today&rsquo;s feed showed, and a click
+            depends on the slot it was shown in</li>
+        <li><strong>Split by time</strong>: train on the past, test on the
+            weeks after. A random split shows the model the future</li>
+      </ul>
+    </div>
+  </div>
+  <p class="small fix">The interviewer nods and stops you here: &ldquo;Fine.
+  Now: which listings does your model even look at?&rdquo;</p>
+</section>
+
+
+<section class="divider" data-menu-title="◆ The deep dive">
+  <p class="kicker">The deep dive &middot; Steps 5 and 6</p>
+  <h1>&ldquo;Tens of millions of listings, a few hundred scores. Which few
+  hundred?&rdquo;</h1>
+  <p class="clock">The funnel, its sources, its ceiling &mdash; then the
+  ranker</p>
+</section>
+
+
+<section data-menu-title="5 · Your turn">
+  <p class="kicker">Step 5 &middot; Your turn</p>
+  <h2>Draw the funnel</h2>
+  <p class="lead">From the whole catalogue to the twenty listings on the
+  screen: how many survive each stage, which model does the cutting, and what
+  does each stage optimise?</p>
+</section>
+
+
+<section data-menu-title="5 · The funnel">
+  <h2>Step 5 &mdash; The funnel</h2>
+  <table class="smaller">
+    <tr><th>Stage</th><th>Listings in &rarr; out</th><th>The model</th><th>It must get right</th></tr>
+    <tr><td><strong>Filter</strong></td><td>everything &rarr; the live listings near the user</td><td>rules: sold, removed, too far</td><td>never drop what the user could buy</td></tr>
+    <tr><td><strong>Retrieval</strong></td><td>millions &rarr; a few hundred</td><td>cheap, one vector per side, several sources</td><td><em>recall</em>: the good listings are in there somewhere</td></tr>
+    <tr><td><strong>Ranking</strong></td><td>a few hundred, in order</td><td>rich: reads user and listing together</td><td><em>precision at the top</em>: the order of the first few</td></tr>
+    <tr><td><strong>Re&#8209;ranking</strong></td><td>a page of twenty</td><td>rules on the whole page</td><td>variety, one seller not filling it, nothing seen and skipped</td></tr>
+  </table>
+  <p class="small">It is the shape of Lecture&nbsp;21: a first stage that can
+  look at everything cheaply, and an accurate model that cannot go first.</p>
+</section>
+
+
+<section data-menu-title="6 · Your turn">
+  <p class="kicker">Step 6 &middot; Your turn</p>
+  <h2>Where do the candidates come from?</h2>
+  <p class="lead">Name the sources that would put a listing in front of the
+  ranker, and say what each one finds that the others miss.</p>
+  <p class="small muted">Think of a user who has just searched, a user who
+  never searches, and a listing posted a minute ago.</p>
+</section>
+
+
+<section data-menu-title="6 · Two towers">
+  <h2>Source 1 &mdash; Two towers over a dense index</h2>
+  <ul class="tight small">
+    <li><strong>User tower:</strong> the listings recently viewed, saved and
+        messaged, and the recent searches, read into one vector</li>
+    <li><strong>Item tower:</strong> the listing&rsquo;s title and description,
+        category, price, photo and place &mdash; its <em>content</em>, not its
+        id</li>
+    <li><strong>Retrieval:</strong> the user vector against every listing
+        vector, by dot product, with an approximate nearest-neighbour index;
+        a new listing is embedded and indexed when it is posted</li>
+    <li><strong>Training:</strong> Lecture&nbsp;23&rsquo;s objective, the
+        softmax over the catalogue, with the messaged listing as the right
+        class</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">The interviewer pushes: &ldquo;Why not matrix factorisation?&rdquo;</span>
+    A factor per listing is learned from that listing&rsquo;s interactions,
+    and a listing sells before it has any. Here the cold start is not the
+    exception, it is every item. The item tower must be built from what the
+    listing says, so it can be retrieved the moment it is posted.
+  </div>
+</section>
+
+
+<section data-menu-title="6 · More sources">
+  <h2>Sources 2 to 4 &mdash; What the towers miss</h2>
+  <table class="smaller">
+    <tr><th>Source</th><th>How</th><th>What it finds that the towers miss</th></tr>
+    <tr><td><strong>2 &middot; Searches</strong></td><td>BM25 over listing titles, the user&rsquo;s recent searches as the query</td><td>exact model names, sizes and brands, which an embedding blurs</td></tr>
+    <tr><td><strong>3 &middot; Like what you saved</strong></td><td>the nearest listings to each saved one, with the item tower alone</td><td>a narrow taste the averaged user vector washes out</td></tr>
+    <tr><td><strong>4 &middot; Fresh and popular nearby</strong></td><td>the newest and most-messaged live listings in the area</td><td>something for a user with no history; today&rsquo;s feed, kept as a source</td></tr>
+  </table>
+  <ul class="tight small">
+    <li><strong>Merge:</strong> reciprocal rank fusion, or a quota per source,
+        then remove duplicates. Lecture&nbsp;21 measured it: two retrievers
+        find <em>different</em> documents</li>
+  </ul>
+</section>
+
+
+<section data-menu-title="6 · The filter">
+  <p class="kicker">The interviewer pushes</p>
+  <h2>&ldquo;You retrieve the few hundred nearest vectors, then drop the
+  listings that are too far away. A user lives in a small town. What do they
+  see?&rdquo;</h2>
+  <ul class="tight small">
+    <li>Almost nothing. The nearest vectors come from the whole country; in a
+        small town nearly all of them are too far, and the filter empties the
+        list</li>
+    <li>The ranker never knows: it orders what it is given, and is given
+        little</li>
+  </ul>
+  <div class="panel panel-fix">
+    <span class="panel-title">A strong answer</span>
+    Put the constraint <em>inside</em> retrieval, not after it: search only the
+    listings in the user&rsquo;s area &mdash; an index per region, or a search
+    restricted to it &mdash; so that every candidate returned can be bought.
+    The same holds for sold and removed listings.
+  </div>
+</section>
+
+
+<section data-menu-title="6 · Your turn: measure">
+  <p class="kicker">Step 6 &middot; Your turn</p>
+  <h2>&ldquo;How do you know your candidates are good enough?&rdquo;</h2>
+  <p class="lead">Retrieval never shows anything to anyone. Say what you
+  would measure, on which data, before the ranker exists.</p>
+</section>
+
+
+<section data-menu-title="6 · The ceiling">
+  <h2>Step 6 &mdash; Recall of the candidate set, and the ceiling</h2>
+  <ul class="tight small">
+    <li><strong>Recall@K of retrieval:</strong> of the listings each user
+        messaged in a held-out later period, the share that were among the K
+        candidates. Measured for each source, and for their union</li>
+    <li><strong>It is a ceiling.</strong> The ranker only reorders the
+        candidates. A listing retrieval misses is never shown, however good
+        the ranker is &mdash; Lecture&nbsp;21&rsquo;s re-ranking could not
+        lift what the first stage did not find</li>
+    <li><strong>Choose K</strong> by plotting recall against K: past some K,
+        recall grows slowly and the ranker&rsquo;s cost keeps growing</li>
+    <li><strong>Read it per slice:</strong> new users, small towns, rare
+        categories, listings posted today &mdash; where one source carries
+        the rest</li>
+  </ul>
+  <div class="panel panel-when">
+    <span class="panel-title">Red flag</span>
+    Tuning the ranker for weeks without ever measuring what retrieval hands
+    it.
+  </div>
+</section>
+
+
+<section data-menu-title="7 · Your turn">
+  <p class="kicker">Step 7 &middot; Your turn</p>
+  <h2>The ranker: what can it know that retrieval could not?</h2>
+  <p class="lead">It sees one user and one listing at a time, a few hundred
+  times. What does it read, what is it trained on, and what is its
+  label?</p>
+</section>
+
+
+<section data-menu-title="7 · The ranker">
+  <h2>Step 7 &mdash; The ranker</h2>
+  <ul class="tight small">
+    <li><strong>Features of the pair</strong>, which two separate vectors
+        cannot hold: the distance; the price against what this user usually
+        pays; how often the user has seen this listing and skipped it; the
+        seller&rsquo;s reply rate; the listing&rsquo;s age; the retrieval
+        scores and sources</li>
+    <li><strong>Model:</strong> gradient-boosted trees on those features, or a
+        network that reads user and listing together &mdash; the
+        cross-encoder&rsquo;s idea: accurate, and affordable only on a few
+        hundred</li>
+    <li><strong>Training data:</strong> the listings the feed <em>showed</em>,
+        each labelled messaged or not, with its slot as a feature so that a
+        top slot&rsquo;s clicks are not read as quality</li>
+    <li><strong>Output:</strong> the probability of a message; rank by it</li>
+  </ul>
+  <p class="small fix">Retrieval learns over the whole catalogue, where an
+  unseen listing is not a negative. The ranker learns among the listings
+  shown, where a skipped one is a fair negative.</p>
+</section>
+
+
+<section data-menu-title="7 · The push">
+  <p class="kicker">The interviewer pushes</p>
+  <h2>&ldquo;Your new ranker beats the old one clearly offline. Online, the
+  messages barely move. Why?&rdquo;</h2>
+  <ul class="tight small">
+    <li><strong>The ceiling:</strong> it reorders the same candidates. If the
+        listings the users wanted were not retrieved, a better order cannot
+        show them</li>
+    <li><strong>The log:</strong> it was trained and tested on what the old
+        feed chose to show. A listing the old feed never showed has no label,
+        so the offline test cannot reward a model for finding it</li>
+    <li><strong>The protocol:</strong> scored against a sample of negatives,
+        not the whole candidate list, it looks better than it is</li>
+  </ul>
+  <div class="panel panel-fix">
+    <span class="panel-title">How to find out</span>
+    Measure retrieval recall first. Score offline against every candidate,
+    in a later period. Keep a small share of traffic on a feed with some
+    randomness, so the log holds listings the model did not choose.
+  </div>
+</section>
+
+
+<section data-menu-title="Deep dive · Red flags">
+  <h2>What the interviewer writes down in the deep dive</h2>
+  <ul class="tight small">
+    <li>One model over the whole catalogue, or a funnel with no number of
+        listings at each stage</li>
+    <li>An item model built on listing ids, for items that sell once</li>
+    <li>One retrieval source, and no reason why it is enough</li>
+    <li>The distance filter applied after retrieval</li>
+    <li>No recall measured for the candidate set; the ranker tuned in the
+        dark</li>
+    <li>Unseen listings used as negatives for the ranker; the slot ignored</li>
+    <li>A random split of the log</li>
+  </ul>
+</section>
+
+
+<section data-menu-title="8–9 · Quickly">
+  <h2>Steps 8 and 9 &mdash; The rest of the system, briefly</h2>
+  <table class="smaller">
+    <tr><th>Step</th><th>The strong answer, in a line or two</th></tr>
+    <tr><td>8 &middot; Re-ranking</td><td>variety across categories; at most a few listings per seller; nothing the user has skipped many times; sold listings removed at the last moment</td></tr>
+    <tr><td>8 &middot; Serving</td><td>listing vectors computed when a listing is posted, and deleted when it sells; the user vector at request time from the latest views; the ranker on the few hundred</td></tr>
+    <tr><td>9 &middot; Launch</td><td>an A/B test against the newest-nearby feed, read on messages and sales; a held-back group that keeps the old feed</td></tr>
+    <tr><td>9 &middot; The feedback loop</td><td>the feed trains on what it showed; new listings that are never shown never get a message. A share of the page for fresh listings, and the share of new listings reached, watched</td></tr>
+    <tr><td>9 &middot; Drift</td><td>seasons, new categories, a new kind of fraud: retrain often, and watch retrieval recall per slice</td></tr>
+  </table>
+</section>
+
+
+<section data-menu-title="The whole system">
+  <h2>The whole system, on one slide</h2>
+  <p class="small">The user opens the app &rarr; only live listings in their
+  area are searched &rarr; four sources retrieve candidates: two towers over a
+  dense index, BM25 on recent searches, listings like the saved ones, fresh and
+  popular nearby &rarr; fused and de-duplicated into a few hundred &rarr; a
+  ranker reads each user&ndash;listing pair, with distance, price, seller and
+  slot, and gives the probability of a message &rarr; re-ranking for variety
+  and fresh listings &rarr; twenty on the screen &rarr; what was shown and what
+  was messaged become the next training data, with a share of traffic kept for
+  exploration.</p>
+  <table class="smaller">
+    <tr><th>Measured by</th><th>Offline, on a later period</th><th>Online</th></tr>
+    <tr><td>Retrieval</td><td>recall@K, per source and for the union, per slice</td><td>&mdash;</td></tr>
+    <tr><td>The feed</td><td>messaged listings in the top ten; NDCG@10; popularity beside it</td><td>messages and sales per user; new listings reached</td></tr>
+  </table>
+</section>
+
+
+<section data-menu-title="Follow-ups">
+  <h2>The follow-up questions interviewers ask</h2>
+  <table class="smaller">
+    <tr><th>&ldquo;What if &hellip;&rdquo;</th><th>The gist of a good answer</th></tr>
+    <tr><td>a user opens the app for the first time?</td><td>no history: fresh and popular nearby carries the feed; the user tower starts from the first search and the first view</td></tr>
+    <tr><td>the catalogue doubles?</td><td>retrieval is approximate nearest neighbours, so it grows gently; the ranker still scores a few hundred</td></tr>
+    <tr><td>a seller posts the same object fifty times?</td><td>near-duplicates found by their item vectors, collapsed before ranking</td></tr>
+    <tr><td>&ldquo;why not use our search engine?&rdquo;</td><td>the feed has no query; search is one of the sources, the user&rsquo;s searches its query</td></tr>
+    <tr><td>a listing is a scam?</td><td>a trust check on listings before retrieval; a scam that is ranked well is the worst outcome</td></tr>
+  </table>
+</section>
+
+
+<section data-menu-title="Red flags">
+  <h2>The red flags an interviewer writes down</h2>
+  <ul class="tight small">
+    <li>Designs before asking how big the catalogue is and how fast it
+        changes</li>
+    <li>Clicks as the label, with a striking photo winning them</li>
+    <li>A random split of the log; no popularity baseline</li>
+    <li>One stage, or two stages with no recall measured between them</li>
+    <li>Ids for items that sell once; the cold start as an afterthought</li>
+    <li>Constraints applied after retrieval</li>
+    <li>Stops at the offline metric: no A/B test, no feedback loop, nothing
+        for the sellers</li>
+  </ul>
+</section>
+
+
+<section data-menu-title="Summary">
+  <h2>What we did</h2>
+  <ol class="tight smaller">
+    <li>Ran a third mock interview, online, with a deep dive on the stage that
+        chooses what any model will see</li>
+    <li>Framed the home feed as retrieval with the query removed: the
+        probability of a message to the seller, measured on a later period,
+        with popularity beside it</li>
+    <li>Built the funnel: filter, retrieval for recall, ranking for precision
+        at the top, re-ranking on the whole page</li>
+    <li>Four sources of candidates &mdash; two towers built from content,
+        BM25 on searches, listings like the saved ones, fresh and popular
+        nearby &mdash; fused, with the constraints inside retrieval</li>
+    <li>Measured retrieval by its recall, the ceiling of the whole system, and
+        trained the ranker on what was shown, with the slot as a feature</li>
+  </ol>
+</section>
+
+
+<section data-menu-title="The examination">
+  <h2>The examination</h2>
+  <div class="cols">
+    <div>
+      <p><strong>Written</strong> &mdash; two hours, closed book</p>
+      <ul class="tight small">
+        <li>No formula sheet, no calculator, no derivations</li>
+        <li>1 &middot; an ML system design, in words <span class="muted">(12 marks)</span></li>
+        <li>2 &middot; tabular data, 3 &middot; images, 4 &middot; sequences and text: calculations, each result written in a box <span class="muted">(5 marks each)</span></li>
+      </ul>
+    </div>
+    <div>
+      <p><strong>Oral</strong> &mdash; optional, seven to ten minutes</p>
+      <ul class="tight small">
+        <li>Three questions, on any topic from the course</li>
+        <li>No notes, no computer</li>
+        <li>You decide after seeing your written mark</li>
+      </ul>
+    </div>
+  </div>
+  <p class="small">The written is marked out of 27, pass at 18; the oral moves
+  it up by at most three marks, all three only for a perfect oral, or down by
+  any amount, below 18 included, and 28, 29, 30 and lode exist only through
+  it. Everything in Chapters 1&ndash;10 and 12&ndash;15 and in the lecture notes is
+  examinable; nothing marked <em>engineering</em> or <em>for context</em> is.
+  The 120 exercises that end these decks are published with their
+  solutions.</p>
+</section>
+
+
+<!-- BEGIN EXERCISES -->
+<section class="divider" data-menu-title="◆ Exercises · Lecture 24">
+  <p class="kicker">Not presented &mdash; for afterwards</p>
+  <h1>Exercises<br>Lecture 24</h1>
+  <p class="clock">five, in the style of the written paper</p>
+</section>
+
+<section data-menu-title="Exercises · 24">
+  <h2>Exercises &mdash; Lecture 24</h2>
+  <ul class="ex-list">
+    <li>A marketplace has tens of millions of live listings, and a rich model can score a few hundred of them per request. Explain why its home feed is built as retrieval followed by ranking, and say what each stage is optimised for. <span class="ex-marks">[4]</span></li>
+    <li>Every listing on the marketplace is a single object that sells once, usually within a few weeks. Say why matrix factorisation of the user-listing matrix is a poor retrieval model here, and what the item tower must be built from instead. <span class="ex-marks">[4]</span></li>
+    <li>Retrieval hands the ranker a few hundred candidates per user. Define the recall of the candidate set, say how you would measure it, and explain why it bounds the whole system. <span class="ex-marks">[5]</span></li>
+  </ul>
+  <p class="ex-note">Solutions overleaf &mdash; this is the last lecture.</p>
+</section>
+
+<section data-menu-title="Exercises · 24 (2)">
+  <h2>Exercises &mdash; Lecture 24 (continued)</h2>
+  <ul class="ex-list" style="counter-reset: ex 3">
+    <li>A teammate retrieves candidates with the two-tower model only, and drops BM25 over listing titles, with the user's recent searches as the query, as redundant. Give a reason to keep it, and a way to merge the two lists. <span class="ex-marks">[4]</span></li>
+    <li>The distance limit is applied after the nearest-neighbour search has returned the few hundred closest listing vectors. Say what a user in a small town sees, and how to fix it. <span class="ex-marks">[4]</span></li>
+  </ul>
+  <p class="ex-note">Solutions overleaf &mdash; this is the last lecture.</p>
+</section>
+
+<section class="divider" data-menu-title="◇ Solutions · Lecture 23">
+  <p class="kicker">The five set at the end of Lecture 23</p>
+  <h1>Solutions<br>Lecture 23</h1>
+  <p class="clock">not part of this lecture</p>
+</section>
+
+<section data-menu-title="Solutions · 23">
+  <h2>Solutions &mdash; Lecture 23</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>1.</strong> A recommender is scored by RMSE on held-out ratings. State why that is the wrong metric, using the set the&hellip;</p>
+      <p class="lead"><span class="fix">RMSE is computed on films the user chose to watch and rate; a recommender operates on the complement.</span></p>
+      <ul class="tight smaller">
+        <li>It weights every prediction equally when only ten items are shown</li>
+        <li>A constant offset ruins RMSE and changes no ranking at all</li>
+      </ul>
+    </div>
+    <div>
+      <p class="smaller"><strong>2.</strong> The same model scores HR@10 of 0.0926 and 0.8102 on the same data. Name the two decisions that differ, and&hellip;</p>
+      <p class="lead"><span class="fix">Random against temporal split, and sampled-100 against the full catalogue. Sampling moves it far more.</span></p>
+      <ul class="tight smaller">
+        <li>Ten of 101 candidates is already a tenth of the set</li>
+        <li>A random ranker goes from 0.0027 to 0.0990 under the same change</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section data-menu-title="Solutions · 23 (2)">
+  <h2>Solutions &mdash; Lecture 23 (2)</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>3.</strong> Explain why a sampled metric is not merely noisier than a full-catalogue one, and give the consequence for&hellip;</p>
+      <p class="lead"><span class="fix">The 100 negatives are drawn uniformly from a mostly-tail catalogue, so the distortion depends on the model. Orderings can reverse.</span></p>
+      <ul class="tight smaller">
+        <li>A popularity model competes against almost no popular items</li>
+        <li>A uniform bias would at least preserve rankings; this one does not</li>
+      </ul>
+    </div>
+    <div>
+      <p class="smaller"><strong>4.</strong> A new film arrives with a genre and a description but no interactions. State what a matrix factorisation can&hellip;</p>
+      <p class="lead"><span class="fix">The factorisation has no vector for it at all; a feature tower encodes its genre and text, so it has a vector at once.</span></p>
+      <ul class="tight smaller">
+        <li>Matrix factorisation is the two-tower model whose towers are lookup tables, and there is no row to look up for an item never interacted with</li>
+        <li>The same argument covers the tail: a feature tower shares parameters with similar items, where a lookup row is estimated from very few interactions</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section data-menu-title="Solutions · 23 (3)">
+  <h2>Solutions &mdash; Lecture 23 (3)</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>5.</strong> A recommender is trained on interactions produced by an earlier recommender. Name the effect, and say why no&hellip;</p>
+      <p class="lead"><span class="fix">The feedback loop. The log records only what the earlier system chose to show, so it rewards reproducing that system.</span></p>
+      <ul class="tight smaller">
+        <li>Users cannot interact with what they were not shown</li>
+        <li>A model that would have shown something better scores badly, because the evidence for it was never collected; only an online test can see it</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="divider" data-menu-title="◇ Solutions · Lecture 24">
+  <p class="kicker">Answered here, because there is no Lecture 25</p>
+  <h1>Solutions<br>Lecture 24</h1>
+  <p class="clock">not part of this lecture</p>
+</section>
+
+<section data-menu-title="Solutions · 24">
+  <h2>Solutions &mdash; Lecture 24</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>1.</strong> A marketplace has tens of millions of live listings, and a rich model can score a few hundred of them per&hellip;</p>
+      <p class="lead"><span class="fix">One model over every listing can never run in time; retrieval cheaply narrows the catalogue to a few hundred candidates and is optimised for recall, the ranker orders only those and is optimised for precision at the top.</span></p>
+      <ul class="tight smaller">
+        <li>Retrieval uses one vector per side and a nearest-neighbour index, so it can look at everything; the ranker reads user and listing together, so it can only afford a few hundred</li>
+        <li>The accurate model cannot go first, which is the shape of re-ranking after a first stage</li>
+      </ul>
+    </div>
+    <div>
+      <p class="smaller"><strong>2.</strong> Every listing on the marketplace is a single object that sells once, usually within a few weeks. Say why&hellip;</p>
+      <p class="lead"><span class="fix">A listing's factor is learned from its own interactions, and it sells before it has many; a new one has none. The item tower must read the listing's content, so it can be retrieved the moment it is posted.</span></p>
+      <ul class="tight smaller">
+        <li>Here the cold start is not the exception but every item</li>
+        <li>Content means title and description, category, price, photo and place, not the listing's id</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section data-menu-title="Solutions · 24 (2)">
+  <h2>Solutions &mdash; Lecture 24 (2)</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>3.</strong> Retrieval hands the ranker a few hundred candidates per user. Define the recall of the candidate set, say how&hellip;</p>
+      <p class="lead"><span class="fix">Of the listings a user messaged in a held-out later period, the share that were among the candidates; measured per source and for their union. The ranker only reorders the candidates, so a listing retrieval misses is never shown.</span></p>
+      <ul class="tight smaller">
+        <li>Split by time: train on the past, measure on the weeks after</li>
+        <li>Read it per slice, such as new users, small towns and listings posted today, and choose the number of candidates where recall stops growing</li>
+      </ul>
+    </div>
+    <div>
+      <p class="smaller"><strong>4.</strong> A teammate retrieves candidates with the two-tower model only, and drops BM25 over listing titles, with the&hellip;</p>
+      <p class="lead"><span class="fix">The two find different listings: BM25 matches exact model names, sizes and brands that an embedding blurs. Merge by reciprocal rank fusion, or a quota per source, then remove duplicates.</span></p>
+      <ul class="tight smaller">
+        <li>A lexical and a dense retriever overlap little, so their union has the higher recall</li>
+        <li>Measure the recall of each source and of the union to show it</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section data-menu-title="Solutions · 24 (3)">
+  <h2>Solutions &mdash; Lecture 24 (3)</h2>
+  <div class="cols">
+    <div>
+      <p class="smaller"><strong>5.</strong> The distance limit is applied after the nearest-neighbour search has returned the few hundred closest listing&hellip;</p>
+      <p class="lead"><span class="fix">Almost nothing: nearly all the nearest vectors are too far away, and the filter empties the list. Put the constraint inside retrieval, by searching only the listings in the user's area.</span></p>
+      <ul class="tight smaller">
+        <li>The ranker cannot notice: it orders what it is given</li>
+        <li>An index per region, or a search restricted to it; the same holds for sold and removed listings</li>
+      </ul>
+    </div>
+  </div>
+</section>
+<!-- END EXERCISES -->
+<section class="divider" data-menu-title="End">
+  <p class="kicker">The last lecture</p>
+  <h1>End of the course</h1>
+  <p class="small">The examination is described on the course page, and on the slide before the exercises.</p>
+</section>
+</div>
+</div>
+
+<div class="deck-footer">
+  Applications of Machine Learning
+  <span class="sep">&middot;</span> Lecture 24
+  <span class="sep">&middot;</span> ML system design interview
+</div>
+
+<script src="../assets/js/print-mode.js"></script>
+<script src="../lib/reveal.js/dist/reveal.js"></script>
+<script src="../lib/reveal.js/plugin/notes/notes.js"></script>
+<script src="../lib/reveal.js/plugin/highlight/highlight.js"></script>
+<script src="../lib/reveal.js/plugin/math/math.js"></script>
+<script src="../lib/reveal.js/plugin/search/search.js"></script>
+<script src="../lib/reveal.js/plugin/zoom/zoom.js"></script>
+<script src="../lib/reveal-menu/menu.js"></script>
+<script src="../lib/reveal-chalkboard/plugin.js"></script>
+
+<script>
+Reveal.initialize({
+  // Flush-left, fixed-top. Centring both axes swung the h2 baseline
+  // 16px-241px across the deck, and made overflow invisible.
+  center: false,
+  hash: true,
+  slideNumber: 'c/t',
+  history: false,
+  transition: 'slide',
+  transitionSpeed: 'fast',
+  width: 1280,
+  height: 720,
+  margin: 0.055,
+  minScale: 0.2,
+  maxScale: 2.0,
+  pdfSeparateFragments: false,
+
+  katex: {
+    local: '../lib/katex',
+    delimiters: [
+      { left: '$$',  right: '$$',  display: true  },
+      { left: '$',   right: '$',   display: false },
+      { left: '\\(', right: '\\)', display: false },
+      { left: '\\[', right: '\\]', display: true  }
+    ],
+    ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
+  },
+
+  menu: {
+    side: 'left',
+    numbers: true,
+    titleSelector: 'h1, h2, h3',
+    useTextContentForMissingTitles: false,
+    hideMissingTitles: false,
+    markers: true,
+    custom: false,
+    themes: false,
+    transitions: false,
+    openButton: true,
+    openSlideNumber: true,
+    keyboard: true
+  },
+
+  chalkboard: {
+    boardmarkerWidth: 3,
+    chalkWidth: 5,
+    chalkEffect: 0.4,
+    toggleChalkboardButton: { left: '78px', bottom: '30px', top: 'auto', right: 'auto' },
+    toggleNotesButton:      { left: '30px', bottom: '30px', top: 'auto', right: 'auto' }
+  },
+
+  customcontrols: { controls: [] },
+
+  plugins: [
+    RevealNotes,
+    RevealHighlight,
+    RevealMath.KaTeX,
+    RevealSearch,
+    RevealZoom,
+    RevealMenu,
+    RevealChalkboard
+  ]
+}).then(() => {
+  // Suppress the footer on full-bleed slides, where it is unreadable.
+  const footer = document.querySelector('.deck-footer');
+  const syncFooter = () => {
+    const s = Reveal.getCurrentSlide();
+    if (!s || !footer) return;
+    footer.classList.toggle('is-hidden',
+      s.classList.contains('divider') || s.classList.contains('title-slide'));
+  };
+  Reveal.on('slidechanged', syncFooter);
+  syncFooter();
+});
+</script>
+
+</body>
+</html>
